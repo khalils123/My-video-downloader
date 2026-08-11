@@ -95,6 +95,27 @@ python3 -m http.server 8080
 # then browse http://YOUR_SERVER_IP:8080
 ```
 
+## Coexisting with the video-downloader app (same VPS)
+
+This VPS already runs the video-downloader Flask app via gunicorn on
+`127.0.0.1:8000` (systemd `vidapp.service` + `vidapp-worker@*`), fronted by
+nginx as a reverse proxy. The NEA site does **not** interfere with it:
+
+- The video app is reached through an nginx `location { proxy_pass ...:8000; }`
+  block under its own `server_name` (the video domain).
+- The NEA site is a **separate** `server` block with `server_name
+  neaggov.ac.pk` serving static files from `/var/www/neaggov`.
+
+nginx routes each incoming request to the right block by the `Host` header
+(name-based virtual hosting), so both sites share ports 80/443 safely. Adding
+`neaggov` only *adds* a file; it never edits the video site's block. The
+gunicorn service and workers are untouched — no `systemctl restart vidapp*`
+is needed, only `systemctl reload nginx`.
+
+> Safety check first: `sudo ss -tlnp | grep ':80 '` should show **nginx**.
+> If it shows apache/caddy instead, don't install nginx — tell the maintainer
+> and use that server's vhost mechanism instead.
+
 ## Using Apache instead of nginx
 
 Copy the same files to `/var/www/neaggov`, then create an Apache vhost with
