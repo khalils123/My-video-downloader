@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Peshawar Police logo">
+  <defs>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f6b3f"/>
+      <stop offset="1" stop-color="#08331f"/>
+    </linearGradient>
+  </defs>
+  <path d="M60 6 L104 22 V60 C104 88 84 106 60 116 C36 106 16 88 16 60 V22 Z"
+        fill="url(#shield)" stroke="#d4af37" stroke-width="3"/>
+  <circle cx="60" cy="50" r="24" fill="none" stroke="#d4af37" stroke-width="2.5"/>
+  <path d="M60 30 L65 45 L81 45 L68 54 L73 70 L60 60 L47 70 L52 54 L39 45 L55 45 Z"
+        fill="#d4af37"/>
+  <text x="60" y="102" text-anchor="middle" font-family="Georgia, serif"
+        font-size="12" font-weight="bold" fill="#ffffff" letter-spacing="1">POLICE</text>
+</svg>
