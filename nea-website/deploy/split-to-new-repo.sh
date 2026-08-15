@@ -14,7 +14,7 @@ set -euo pipefail
 : "${GH_TOKEN:?Set GH_TOKEN to a GitHub PAT with 'repo' scope, e.g. GH_TOKEN=ghp_xxx bash split-to-new-repo.sh}"
 
 OWNER="khalils123"
-NEW_REPO="neaggov-website"
+NEW_REPO="${NEW_REPO:-Neagdomain}"
 SRC_REPO="https://github.com/khalils123/My-video-downloader.git"
 SRC_BRANCH="claude/nea-website-clone-o4lbh9"
 
