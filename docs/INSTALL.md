@@ -1,0 +1,82 @@
+# Install on Flask / Contabo
+
+## Release prerequisites
+
+Complete [source reconciliation](INTEGRATION.md) first. Do not execute the old
+raw-file updater. Confirm actual service user/paths, available disk, existing
+workers, nginx configuration and backup location. Examples below use `vidapp`,
+`/opt/fastvideos/releases/<revision>`, and `/opt/fastvideos/current`; adapt them to
+staging before touching production. The sample units are not installed automatically.
+
+On Ubuntu 22.04/24.04, provision Python 3.10+, venv/build tooling, Redis 6+ (tested with 7), FFmpeg,
+DejaVu fonts, and nginx. Keep Redis on loopback or a private socket with ACL/auth;
+use TLS if Redis is remote. Do not expose Redis/RQ to the internet. Disk must fit
+originals, previews, exports, ZIPs and nginx upload temp files simultaneously.
+
+```bash
+sudo apt-get update
+sudo apt-get install python3-venv python3-dev build-essential ffmpeg redis-server fonts-dejavu-core
+```
+
+1. Export the complete reviewed revision into a **new immutable release directory**.
+   Create `.venv` there and install `requirements-studio.txt`. Keep the previous
+   release and its venv for rollback. `requirements-runtime-tested.txt` records the
+   exact packages used in this workspace; review compatibility before using on VPS.
+2. Create `/var/lib/fastvideos-studio` and `/var/cache/fastvideos-models`, owned by
+   the service account, mode 0700. Keep studio data outside legacy DOWNLOAD_DIR.
+3. Copy `.env.example` to `/etc/fastvideos/studio.env`, owner service account,
+   mode 0600, outside Git. Generate secrets with the interactive
+   `scripts/generate_studio_secrets.py /secure/path/secrets.env` helper and merge
+   them into this file. Keep `STUDIO_ENABLED=0` until staging is verified.
+   A systemd EnvironmentFile is not a shell script: do not `source` password hashes.
+4. Load the same environment file in the existing Flask/Gunicorn service and the
+   new worker/cleanup units. Start with **one** studio worker and one legacy
+   downloader worker on a small CPU VPS. Gunicorn should retain capacity for normal
+   website requests while uploads spool; use at least two web workers or threads
+   and a suitable upload timeout. Do not run transcription in web workers.
+5. Pre-download the Faster-Whisper model under the service account/cache path:
+
+   ```bash
+   HF_HOME=/var/cache/fastvideos-models .venv/bin/python -c \
+     'from faster_whisper import WhisperModel; WhisperModel("base", device="cpu", compute_type="int8")'
+   ```
+
+   Initial model download requires network access; subsequent local inference does
+   not need a paid API. Use `base`/CPU/int8 on modest VPS instances. The resource
+   detector chooses base below 8 GiB and small otherwise if no model is configured.
+   CUDA support requires a compatible CTranslate2/CUDA/cuDNN stack; CPU is validated.
+   FFmpeg still uses libx264 so output doesn't depend on NVENC availability.
+6. For generated metadata, optionally install `requirements-metadata.txt`, place
+   a licensed instruction-tuned GGUF model outside Git, and set `STUDIO_LLM_MODEL`
+   to its absolute path. Start with a small quantized model and validate its chat
+   template/JSON quality. Without this, suggestions are explicitly extractive.
+7. Merge `deploy/nginx-studio.conf` into the existing HTTPS virtual host. Preserve
+   every existing location. Set body/temp-storage limits to match the app. Run
+   `nginx -t`. Only enable `TRUST_PROXY_HEADERS=1` when nginx overwrites X-Real-IP
+   and the application is unreachable directly. Studio throttling intentionally
+   ignores forwarded headers; behind nginx its default IP bucket is shared.
+8. Review/adapt `deploy/studio-worker@.service`, cleanup service and timer. Configure
+   the existing web service to use the same release and environment. Run
+   `systemctl daemon-reload`, then enable the studio worker and cleanup timer only
+   after the full staging validation below. Keep model cache writable for workers.
+
+## Staging gate
+
+Use a separate Redis instance/databases and separate data directories. Enable
+STUDIO_ENABLED=1 with test-only secrets. Test the old UI in both themes/languages,
+all original downloads/photos/audio/library/ZIP/caption/trim tools, live-only media
+APIs, and the Android client contract. Test a licensed real podcast end-to-end:
+login, upload progress, duplicate upload, transcription, suggestions, corrections,
+manual clips, speaker changes, silence cuts, 720/1080 previews, exports, ZIP metadata,
+worker interruption/retry, logout, unauthorized access, TTL cleanup and low disk.
+
+Run benchmarks on the VPS with a fixed licensed input, warm models and no other
+jobs. Record upload/download throughput, yt-dlp fetch time, transcript real-time
+factor, per-clip render time, peak RAM and CPU, then compare the previous release
+using the same inputs/settings. The included local synthetic encode benchmark is
+only a partial comparison. Capture visual quality and transcription accuracy too.
+
+Only after this gate, back up source/env/SQLite/Redis as described in ROLLBACK.md,
+drain existing jobs, switch the release symlink atomically, restart services and
+smoke-test `/healthz`, `/`, `/tools/` and studio authentication. Watch error logs,
+queue depth, RAM and disk. No automated production deployment is performed here.

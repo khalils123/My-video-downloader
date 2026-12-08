@@ -1,0 +1,32 @@
+# Rollback procedure
+
+Never overwrite deployed files one by one. Keep the complete previous release,
+its Python virtual environment, web/worker/nginx unit configuration, and protected
+environment file backup. Back up the downloader and studio SQLite databases using
+SQLite's backup API, not an unsynchronized copy of WAL files. Snapshot Redis using
+your existing approved backup procedure; do not flush production databases.
+
+Before switching releases, stop accepting new studio jobs (`STUDIO_ENABLED=0` and
+reload web workers), let active jobs finish, then stop studio workers. Do the same
+for downloader jobs when changing downloader code. Stopping a busy worker may wait
+up to its timeout; do not kill it and immediately delete its working files.
+
+If the new release fails:
+
+1. Disable the studio and drain/stop its worker instances and cleanup timer.
+2. Atomically restore `/opt/fastvideos/current` to the recorded previous release
+   symlink. The previous release must contain the actual production `/tools/*`
+   source, not this older public GitHub snapshot.
+3. Restore the previous environment and reviewed service/nginx configuration,
+   keeping secrets protected. Run `nginx -t` before reloading nginx.
+4. Restart the previous web and downloader services. Verify `/healthz`, the old UI,
+   a licensed download, and the upload/status/file media-tool contract.
+5. Keep the new studio data directory and Redis queue quarantined for diagnosis.
+   Do not run old code against new queued task definitions. Resume only after
+   checking job versions/state. Studio schema is separate and does not migrate the
+   downloader's library. Restore data backups only if an actual data problem
+   warrants it; restoring Redis/SQLite blindly could lose newer successful jobs.
+
+Fast disable: STUDIO_ENABLED=0 hides/unregisters the studio; stop its workers/timer
+separately. Existing downloader routes remain active. Never roll back by running
+the former deploy.sh raw-file downloader.

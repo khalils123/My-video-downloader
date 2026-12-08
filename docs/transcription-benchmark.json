@@ -1,0 +1,29 @@
+{
+  "model": "tiny.en",
+  "device": "cpu",
+  "compute_type": "int8",
+  "threads": 2,
+  "source_seconds": 61.824,
+  "runs": 3,
+  "results": {
+    "reference_beam5_no_vad": {
+      "seconds": [
+        4.314,
+        4.976,
+        4.459
+      ],
+      "median": 4.459,
+      "text": " Why do great conversations matter?  There is what I learned about building a creative business.  The biggest mistake is waiting for perfect conditions.  Start with one small idea and test it today.  When you listen carefully to your audience, you discover problems worth solving.  Every week choose a useful lesson and share it clearly.  That is how you make consistent progress.  Why do great conversations matter?  There is what I learned about building a creative business.  The biggest mistake is waiting for perfect conditions.  Start with one small idea and test it today.  When you listen carefully to your audience, you discover problems worth solving.  Every week choose a useful lesson and share it clearly.  That is how you make consistent progress.  Why do great conversations matter?  There is what I learned about building a creative business.  The biggest mistake is waiting for perfect conditions.  Start with one small idea and test it today.  When you listen carefully to your audience, you discover problems worth solving.  Every week choose a useful lesson and share it clearly.  That is how you make consistent progress."
+    },
+    "optimized_beam1_vad": {
+      "seconds": [
+        3.853,
+        3.386,
+        3.448
+      ],
+      "median": 3.448,
+      "text": " Why do great conversations matter?  There is what I learned about building a creative business.  The biggest mistake is waiting for perfect conditions.  Start with one small idea and test it today.  When you listen carefully to your audience, you discover problems worth solving.  Every week choose a useful lesson and share it clearly.  That is how you make consistent progress.  Why do great conversations matter?  There is what I learned about building a creative business.  The biggest mistake is waiting for perfect conditions.  Start with one small idea and test it today.  When you listen carefully to your audience, you discover problems worth solving.  Every week choose a useful lesson and share it clearly.  That is how you make consistent progress.  Why do great conversations matter?  Here is what I learned about building a creative business.  The biggest mistake is waiting for perfect conditions.  Start with one small idea and test it today.  When you listen carefully to your audience, you discover problems worth solving.  every week choose a useful lesson and share it clearly. That is how you make consistent progress."
+    }
+  },
+  "scope": "Synthetic speech; cached weights and warmed model. Configuration comparison only; not old Whisper CLI or Contabo. Accuracy needs real podcast evaluation."
+}

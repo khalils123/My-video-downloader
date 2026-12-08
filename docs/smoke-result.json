@@ -1,0 +1,29 @@
+{
+  "folder": "/tmp/fv-real-smoke-hbta3f6t",
+  "source": {
+    "duration": 61.8,
+    "width": 640,
+    "height": 360,
+    "container": "mov,mp4,m4a,3gp,3g2,mj2"
+  },
+  "transcript_segments": 20,
+  "language": "en",
+  "whisper_model": "tiny.en",
+  "analysis_seconds": 8.5,
+  "outputs": [
+    {
+      "duration": 20.0,
+      "width": 720,
+      "height": 1280,
+      "container": "mov,mp4,m4a,3gp,3g2,mj2"
+    },
+    {
+      "duration": 20.0,
+      "width": 1080,
+      "height": 1920,
+      "container": "mov,mp4,m4a,3gp,3g2,mj2"
+    }
+  ],
+  "total_seconds": 31.0,
+  "limitations": "Synthetic speech and static background; no real-speaker accuracy or GPU validation."
+}

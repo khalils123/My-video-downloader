@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Local browser checks against smoke-test data. Requires optional playwright.
+Runs only against a disposable Redis instance (database 12).
+"""
+import json
+import os
+import secrets
+import shutil
+import tempfile
+import threading
+from pathlib import Path
+if os.getenv('ALLOW_DISPOSABLE_REDIS') != '1':
+    raise SystemExit('Requires ALLOW_DISPOSABLE_REDIS=1 and a disposable Redis instance.')
+from werkzeug.security import generate_password_hash
+password=secrets.token_urlsafe(24)
+fixture = Path(tempfile.mkdtemp(prefix='fv-browser-fixture-'))
+shutil.copytree(json.loads(Path('docs/smoke-result.json').read_text())['folder'], fixture, dirs_exist_ok=True)
+os.environ.update(STUDIO_ENABLED='1', STUDIO_SECRET_KEY=secrets.token_hex(32),
+                  STUDIO_PASSWORD_HASH=generate_password_hash(password), STUDIO_COOKIE_SECURE='0',
+                  STUDIO_DATA_DIR=str(fixture), STUDIO_REDIS_DB='12')
+from flask import Flask
+from studio import init_app, store
+from studio.config import project_dir
+p=store.history()[0]
+for path in project_dir(p['id']).glob('*.json'):
+    details=json.loads(path.read_text())
+    if 'width' not in details or not path.with_suffix('.mp4').exists():
+        continue
+    kind='preview' if details['width']==720 else 'export'
+    p['clips'][0][kind]=dict(file=path.with_suffix('.mp4').name,**details)
+p['bundle']=True
+store.save(p)
+from werkzeug.serving import make_server
+from playwright.sync_api import sync_playwright
+app=Flask('browser-smoke');init_app(app)
+server=make_server('127.0.0.1',0,app,threaded=True)
+thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+base=f'http://127.0.0.1:{server.server_port}'
+try:
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True,args=['--no-sandbox'])
+        page=browser.new_page(viewport={'width':1440,'height':1000})
+        errors=[]
+        page.on('pageerror',lambda error: errors.append(str(error)))
+        page.goto(base+'/studio/')
+        page.locator('#password').fill(password)
+        page.get_by_role('button',name='Enter studio').click()
+        page.wait_for_url('**/studio/')
+        page.get_by_role('heading',name='Start with your podcast').wait_for()
+        page.screenshot(path='/tmp/fv-studio-desktop.png',full_page=True)
+        page.locator('#history button').first.click()
+        page.locator('#clip-form').wait_for(state='visible')
+        page.wait_for_function('() => document.getElementById("preview").readyState >= 1')
+        assert page.locator('#download-clip').is_visible()
+        page.screenshot(path='/tmp/fv-studio-editor.png',full_page=True)
+        page.set_viewport_size({'width':390,'height':844})
+        page.screenshot(path='/tmp/fv-studio-mobile.png',full_page=True)
+        assert page.evaluate('() => document.documentElement.scrollWidth <= window.innerWidth'), 'Mobile overflow'
+        page.locator('#title').fill('Reviewed title')
+        page.get_by_role('button',name='Save changes',exact=True).click()
+        page.wait_for_function('() => document.getElementById("message").textContent.includes("Changes saved")')
+        page.get_by_role('button',name='Export selected clips',exact=True).click()
+        page.wait_for_function('() => document.getElementById("message").textContent.includes("Render and review")')
+        page.locator('#logout').click()
+        page.wait_for_url('**/studio/login')
+        assert page.request.get(base+'/studio/api/projects').status==401
+        assert not errors,errors
+        browser.close()
+    print('PASS: login, dashboard, project, playable preview, edit invalidation, export guard, mobile overflow and logout; no page errors.')
+finally:
+    server.shutdown()
+    shutil.rmtree(fixture, ignore_errors=True)

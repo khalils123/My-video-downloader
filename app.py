@@ -163,6 +163,10 @@ REDIS_DB            = int(os.environ.get("REDIS_DB", "0"))
 RQ_QUEUE_NAME       = os.environ.get("RQ_QUEUE_NAME", "video-downloader")
 RQ_JOB_TIMEOUT_SEC  = int(os.environ.get("RQ_JOB_TIMEOUT_SEC",
                           str(DOWNLOAD_TIMEOUT_SEC + CONVERT_TIMEOUT_SEC + WATERMARK_TIMEOUT_SEC + 300)))
+# Reserve capacity for the web server and other worker processes. A deployment
+# with more workers can lower this further without changing any existing tool.
+FFMPEG_THREADS = max(1, int(os.environ.get("FFMPEG_THREADS", "2")))
+YTDLP_FRAGMENTS = max(1, min(8, int(os.environ.get("YTDLP_FRAGMENTS", "2"))))
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1MB: plenty for a list of URLs
@@ -368,17 +372,20 @@ def find_duplicate(content_hash, exclude_job_id):
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 def client_ip():
-    return request.headers.get("X-Real-IP") or request.remote_addr or "unknown"
+    # Only honor proxy headers when the deployment explicitly trusts its proxy.
+    if os.environ.get("TRUST_PROXY_HEADERS") == "1":
+        return request.headers.get("X-Real-IP") or request.remote_addr or "unknown"
+    return request.remote_addr or "unknown"
 
 def rate_limited(ip):
-    now = time.time()
-    with _rate_lock:
-        hits = _rate_hits.setdefault(ip, [])
-        hits[:] = [t for t in hits if now - t < RATE_LIMIT_WINDOW_SEC]
-        if len(hits) >= RATE_LIMIT_MAX:
-            return True
-        hits.append(now)
-        return False
+    key = "vidcapture:rate:" + hashlib.sha256(ip.encode()).hexdigest()
+    try:
+        count = redis_conn.eval("local n=redis.call('INCR',KEYS[1]); "
+            "if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n",
+            1, key, RATE_LIMIT_WINDOW_SEC)
+        return count > RATE_LIMIT_MAX
+    except redis_lib.RedisError:
+        return True  # Fail closed when the processing service is unavailable.
 
 def has_disk_space():
     try:
@@ -417,7 +424,7 @@ def is_safe_url(url):
 # ── job store (Redis-backed; survives web-process restarts) ─────────────────
 _JOB_JSON_FIELDS = {"meta", "subs", "photos", "served_photos", "served_subs", "duplicate"}
 _JOB_JSON_DICT_FIELDS = {"meta", "duplicate"}  # these default to {} empty; others default to []
-_JOB_FLOAT_FIELDS = {"progress", "created"}
+_JOB_FLOAT_FIELDS = {"progress", "created", "finished"}
 _JOB_INT_FIELDS = {"size", "trim_start", "trim_end"}
 _JOB_BOOL_FIELDS = {"captions", "watermark", "served_file", "burn_captions", "strip_metadata"}
 
@@ -475,6 +482,8 @@ class RedisJob:
 
     def __setitem__(self, key, value):
         redis_conn.hset(self._key(), key, _encode_field(key, value))
+        if key == "status" and value in ("done", "error"):
+            redis_conn.hset(self._key(), "finished", str(time.time()))
 
     def exists(self):
         return redis_conn.exists(self._key()) == 1
@@ -596,7 +605,7 @@ def convert_aspect(src, dst, ratio, mode):
     if mode == "crop":
         vf = "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d" % (W, H, W, H)
         cmd = [FFMPEG, "-y", "-i", src, "-vf", vf, "-c:a", "copy",
-               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", dst]
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", str(FFMPEG_THREADS), dst]
     else:  # blurred-pad background — blur a downscaled copy, then scale back up (much cheaper
            # than blurring at full resolution: ~16x fewer pixels, single-pass boxblur)
         sw, sh = max(2, W // 4), max(2, H // 4)
@@ -607,7 +616,7 @@ def convert_aspect(src, dst, ratio, mode):
               "[bgb][fgs]overlay=(W-w)/2:(H-h)/2" % (sw, sh, sw, sh, W, H, W, H))
         cmd = [FFMPEG, "-y", "-i", src, "-filter_complex", fc, "-map", "0:a?",
                "-c:a", "aac", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-               "-threads", "0", dst]
+               "-threads", str(FFMPEG_THREADS), dst]
     try:
         return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=CONVERT_TIMEOUT_SEC).returncode
@@ -663,7 +672,7 @@ def burn_subtitles(src, dst, srt_path):
     # ffmpeg's subtitles filter treats ':' and '\' specially in its own arg parsing
     escaped = srt_path.replace("\\", "\\\\").replace(":", "\\:")
     cmd = [FFMPEG, "-y", "-i", src, "-vf", "subtitles=%s" % escaped, "-c:a", "copy",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", dst]
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", str(FFMPEG_THREADS), dst]
     try:
         return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=BURN_CAPTIONS_TIMEOUT_SEC).returncode == 0
@@ -714,6 +723,7 @@ def run_job(job_id):
     fmt = FORMATS.get(job["format"], FORMATS["1080"])
     outtmpl = os.path.join(outdir, "%(title).120B%(playlist_index&_{0}|)s.%(ext)s")
     base_cmd = [YTDLP, "-f", fmt, "-o", outtmpl, "--no-playlist", "--newline",
+           "--concurrent-fragments", str(YTDLP_FRAGMENTS),
            "--restrict-filenames", "--no-mtime", "--no-progress",
            "--write-info-json", "--embed-metadata",
            "--max-filesize", "%dM" % MAX_FILE_SIZE_MB] + cookies_args() + pot_provider_args() + youtube_client_args()
@@ -861,25 +871,35 @@ def run_job(job_id):
         job["status"] = "error"
         job["error"] = "Server error: " + str(e)
 
+def cleanup_once():
+    now = time.time()
+    active = {"queued", "downloading", "converting", "retrying", "watermarking",
+              "packaging", "captioning", "cleaning"}
+    for jid in list_job_ids():
+        j = get_job_dict(jid)
+        created = (j.get("finished") or j.get("created")) if j else None
+        if j and j.get("status") in active:
+            continue
+        if created is None or now - created > FILE_TTL_MIN * 60:
+            delete_job_record(jid)
+    # sweep orphaned job directories with no matching Redis record
+    # (e.g. left behind by a Redis flush or an old in-memory-jobs deploy)
+    try:
+        for name in os.listdir(DOWNLOAD_DIR):
+            path = os.path.join(DOWNLOAD_DIR, name)
+            if not os.path.isdir(path) or redis_conn.exists(JOB_KEY_PREFIX + name):
+                continue
+            if now - os.path.getmtime(path) > FILE_TTL_MIN * 60:
+                shutil.rmtree(path, ignore_errors=True)
+    except OSError:
+        pass
+
 def cleanup_loop():
     while True:
-        now = time.time()
-        for jid in list_job_ids():
-            j = get_job_dict(jid)
-            created = j.get("created") if j else None
-            if created is None or now - created > FILE_TTL_MIN * 60:
-                delete_job_record(jid)
-        # sweep orphaned job directories with no matching Redis record
-        # (e.g. left behind by a Redis flush or an old in-memory-jobs deploy)
         try:
-            for name in os.listdir(DOWNLOAD_DIR):
-                path = os.path.join(DOWNLOAD_DIR, name)
-                if not os.path.isdir(path) or redis_conn.exists(JOB_KEY_PREFIX + name):
-                    continue
-                if now - os.path.getmtime(path) > FILE_TTL_MIN * 60:
-                    shutil.rmtree(path, ignore_errors=True)
-        except OSError:
-            pass
+            cleanup_once()
+        except redis_lib.RedisError:
+            app.logger.exception("Cleanup paused: Redis unavailable")
         time.sleep(300)
 
 # Only the web process runs cleanup — worker.py sets VIDCAPTURE_WORKER before
@@ -920,7 +940,7 @@ def healthz():
 
 @app.route("/")
 def index():
-    return render_template_string(APP_HTML)
+    return render_template_string(APP_HTML, studio_enabled=os.getenv("STUDIO_ENABLED") == "1")
 
 @app.post("/api/preview")
 def preview():
@@ -932,6 +952,13 @@ def preview():
         return jsonify({"error": "Invalid URL"}), 400
     if not is_safe_url(url) or not domain_allowed(url):
         return jsonify({"error": "This URL isn't allowed"}), 400
+    cache_key = "vidcapture:preview:" + hashlib.sha256(url.encode()).hexdigest()
+    cached = redis_conn.get(cache_key)
+    if cached:
+        try:
+            return jsonify(json.loads(cached))
+        except ValueError:
+            redis_conn.delete(cache_key)
     cmd = [YTDLP, "-j", "--no-playlist", "--skip-download", "--no-warnings"] + \
           cookies_args() + pot_provider_args() + proxy_for_attempt() + youtube_client_args() + [url]
     try:
@@ -947,13 +974,15 @@ def preview():
         info = json.loads(lines[-1]) if lines else {}
     except (ValueError, IndexError):
         return jsonify({"error": "Couldn't parse preview data"}), 422
-    return jsonify({
+    preview_data = {
         "title": info.get("title"),
         "thumbnail": info.get("thumbnail"),
         "duration": info.get("duration"),
         "uploader": info.get("uploader") or info.get("channel"),
         "view_count": info.get("view_count"),
-    })
+    }
+    redis_conn.setex(cache_key, 120, json.dumps(preview_data))
+    return jsonify(preview_data)
 
 @app.post("/api/jobs")
 def submit():
@@ -1250,6 +1279,7 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
  <div class="top">
   <div><div class="eyebrow" data-i18n="eyebrow">PRIVATE CAPTURE</div><h1 data-i18n="title">Video Capture</h1></div>
   <div class="toggles">
+   {% if studio_enabled %}<a class="btn ghost" href="/studio/">Podcast Studio ↗</a>{% endif %}
    <button class="btn ghost" id="theme-toggle" title="Toggle theme">🌙</button>
    <button class="btn ghost" id="lang-toggle">اردو</button>
   </div>
@@ -1593,6 +1623,9 @@ loadHashtagSuggestions();
 poll();
 </script>
 </body></html>"""
+
+from studio import init_app as init_studio
+init_studio(app)
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8000)

@@ -4,3 +4,10 @@ venv/
 dump.rdb
 .pytest_cache/
 app.py.bak.*
+.venv/
+.env
+.env.*
+!.env.example
+studio-data/
+*.sqlite3*
+*.log

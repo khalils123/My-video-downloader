@@ -13,6 +13,8 @@ import app as m
 
 
 def pytest_configure(config):
+    if os.environ.get('ALLOW_DISPOSABLE_REDIS') != '1':
+        raise RuntimeError('Tests erase Redis data. Use an isolated test instance and set ALLOW_DISPOSABLE_REDIS=1.')
     try:
         m.redis_conn.ping()
     except Exception as e:
