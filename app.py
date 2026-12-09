@@ -75,9 +75,14 @@ Needs on the server: python3, ffmpeg, yt-dlp, redis-server, and (optional)
 gallery-dl (photo/gallery posts yt-dlp can't parse) and openai-whisper
 (caption burn-in — not installed by default, pulls in torch).
 """
-import os, re, json, time, uuid, shutil, socket, ipaddress, sqlite3, threading, subprocess, hashlib, zipfile, csv, io, hmac
+import signal
+import sys
+import secrets
+import os, re, json, time, uuid, shutil, sqlite3, threading, subprocess, hashlib, zipfile, csv, io, hmac
 from flask import (Flask, request, jsonify,
-                   send_file, render_template_string, abort, Response)
+                   send_file, render_template_string, abort, Response, g)
+from security import public_url, contained, csv_cell
+from urllib.parse import urlsplit
 import redis as redis_lib
 from rq import Queue
 
@@ -88,6 +93,9 @@ def _find_binary(name):
     the caller's PATH doesn't include venv/bin (e.g. a systemd unit that
     invokes python3 by absolute path without setting Environment=PATH=...).
     Fall back to checking venv/bin directly, relative to this file."""
+    local = os.path.join(os.path.dirname(sys.executable), name)
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return local
     found = shutil.which(name)
     if found:
         return found
@@ -177,6 +185,20 @@ def require_site_auth():
     """Optional shared-credential gate (SITE_USER/SITE_PASSWORD) for sharing
     the site with a small trusted group instead of the open internet.
     No-op — site stays fully open — unless both are set."""
+    origin = request.headers.get('Origin')
+    if request.method not in ('GET','HEAD','OPTIONS') and origin:
+        expected = os.getenv('PUBLIC_ORIGIN', '').rstrip('/')
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return jsonify(error='Invalid Origin header'), 403
+        same_origin = origin.rstrip('/') == expected if expected else (
+            parsed.scheme in ('http','https') and parsed.netloc.lower() == request.host.lower()
+            and parsed.path in ('','/') and not parsed.query and not parsed.fragment)
+        if not same_origin:
+            return jsonify(error='Cross-origin mutations are not allowed'), 403
+    if bool(SITE_USER) != bool(SITE_PASSWORD):
+        return jsonify(error="Site authentication is incompletely configured"), 503
     if not (SITE_USER and SITE_PASSWORD):
         return None
     if request.path == "/healthz":
@@ -188,6 +210,30 @@ def require_site_auth():
         return Response("Authentication required.", 401,
                         {"WWW-Authenticate": 'Basic realm="Private Video Capture"'})
     return None
+@app.before_request
+def isolate_downloads():
+    if request.path.startswith('/studio/') or request.path == '/healthz':
+        return
+    g.download_cookie = request.cookies.get('fv_download_owner', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', g.download_cookie):
+        g.download_cookie = secrets.token_hex(32)
+    g.download_owner = '' if (SITE_USER and SITE_PASSWORD) else hashlib.sha256(g.download_cookie.encode()).hexdigest()
+    if request.path.startswith('/api/jobs/'):
+        jid = request.view_args.get('jid') if request.view_args else None
+        j = get_job_dict(jid) if jid else None
+        if j and j.get('owner', '') != g.download_owner:
+            abort(404)
+
+@app.after_request
+def protect_download_responses(response):
+    if hasattr(g, 'download_cookie'):
+        response.set_cookie('fv_download_owner', g.download_cookie, httponly=True, samesite='Strict',
+                            secure=os.getenv("DOWNLOAD_COOKIE_SECURE", "1") == "1", max_age=30*86400)
+        if request.path.startswith('/api/'):
+            response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
 DB = os.path.join(DOWNLOAD_DIR, "library.db")
 
 redis_conn = redis_lib.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
@@ -198,8 +244,6 @@ job_queue = Queue(RQ_QUEUE_NAME, connection=rq_redis_conn)
 JOB_KEY_PREFIX = "vidcapture:job:"
 JOB_INDEX_KEY = "vidcapture:jobs:index"
 
-_rate_lock = threading.Lock()
-_rate_hits = {}
 
 FORMATS = {
     # Prefer a single pre-merged (progressive) stream first: YouTube's separate
@@ -259,15 +303,9 @@ def pot_provider_args():
     return []
 
 def proxy_for_attempt(attempt=0):
-    """--proxy args for a given retry attempt index. Rotates through
-    YTDLP_PROXY_URLS (if configured) so each failed attempt automatically
-    shifts to the next proxy in the pool; falls back to the single
-    YTDLP_PROXY_URL, or no proxy at all if neither is set."""
-    if YTDLP_PROXY_URLS:
-        return ["--proxy", YTDLP_PROXY_URLS[attempt % len(YTDLP_PROXY_URLS)]]
-    if YTDLP_PROXY_URL:
-        return ["--proxy", YTDLP_PROXY_URL]
-    return []
+    from egress import proxy_url
+    upstream = YTDLP_PROXY_URLS[attempt % len(YTDLP_PROXY_URLS)] if YTDLP_PROXY_URLS else YTDLP_PROXY_URL or None
+    return ['--proxy', proxy_url(upstream)]
 
 def youtube_client_args():
     args = []
@@ -312,7 +350,8 @@ def try_gallerydl_fallback(url, outdir):
     outdir directly so classify_outdir() finds it."""
     if not GALLERYDL:
         return False
-    cmd = [GALLERYDL, "-o", "base-directory=%s" % outdir, url]
+    from egress import proxy_url
+    cmd = [GALLERYDL, "--proxy", proxy_url(), "-o", "base-directory=%s" % outdir, url]
     try:
         proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=GALLERYDL_TIMEOUT_SEC)
@@ -338,8 +377,15 @@ def try_gallerydl_fallback(url, outdir):
     return moved
 
 # ── db ──────────────────────────────────────────────────────────────────────
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
 def db():
-    c = sqlite3.connect(DB, timeout=30)
+    c = sqlite3.connect(DB, timeout=30, factory=ClosingConnection)
     c.row_factory = sqlite3.Row
     return c
 
@@ -352,6 +398,9 @@ def init_db():
         cols = {row["name"] for row in c.execute("PRAGMA table_info(library)")}
         if "content_hash" not in cols:
             c.execute("ALTER TABLE library ADD COLUMN content_hash TEXT")
+        if "owner" not in cols:
+            c.execute("ALTER TABLE library ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+        c.execute("CREATE INDEX IF NOT EXISTS library_owner_created ON library(owner,created DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_library_hash ON library(content_hash)")
 init_db()
 
@@ -366,8 +415,8 @@ def find_duplicate(content_hash, exclude_job_id):
     if not content_hash:
         return None
     with db() as c:
-        row = c.execute("SELECT title, uploader, created FROM library WHERE content_hash=? AND id!=? "
-                        "ORDER BY created DESC LIMIT 1", (content_hash, exclude_job_id)).fetchone()
+        row = c.execute("SELECT title, uploader, created FROM library WHERE content_hash=? AND id!=? AND owner=? "
+                        "ORDER BY created DESC LIMIT 1", (content_hash, exclude_job_id, (get_job_dict(exclude_job_id) or {}).get("owner", ""))).fetchone()
     return dict(row) if row else None
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -391,7 +440,7 @@ def has_disk_space():
     try:
         return shutil.disk_usage(DOWNLOAD_DIR).free >= MIN_FREE_DISK_MB * 1024 * 1024
     except OSError:
-        return True
+        return False
 
 def domain_allowed(url):
     if not ALLOWED_DOMAINS:
@@ -403,23 +452,7 @@ def domain_allowed(url):
     return any(host == d or host.endswith("." + d) for d in ALLOWED_DOMAINS)
 
 def is_safe_url(url):
-    m = re.match(r"^https?://([^/:?#]+)", url)
-    if not m:
-        return False
-    host = m.group(1)
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return False
-    for info in infos:
-        try:
-            addr = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if (addr.is_private or addr.is_loopback or addr.is_link_local
-                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
-            return False
-    return True
+    return public_url(url)
 
 # ── job store (Redis-backed; survives web-process restarts) ─────────────────
 _JOB_JSON_FIELDS = {"meta", "subs", "photos", "served_photos", "served_subs", "duplicate"}
@@ -438,6 +471,8 @@ def _encode_field(key, value):
     return str(value)
 
 def _decode_field(key, raw):
+    if key == "owner":
+        return raw or ""
     if raw is None or raw == "":
         if key in _JOB_JSON_FIELDS:
             return {} if key in _JOB_JSON_DICT_FIELDS else []
@@ -504,6 +539,8 @@ def list_job_ids(limit=10000):
     return redis_conn.zrevrange(JOB_INDEX_KEY, 0, limit - 1)
 
 def delete_job_record(jid):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", jid):
+        return
     redis_conn.delete(JOB_KEY_PREFIX + jid)
     redis_conn.zrem(JOB_INDEX_KEY, jid)
     shutil.rmtree(os.path.join(DOWNLOAD_DIR, jid), ignore_errors=True)
@@ -691,9 +728,9 @@ def strip_metadata(src, dst):
         return False
 
 def _run_ytdlp_once(cmd, job):
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
-    timer = threading.Timer(DOWNLOAD_TIMEOUT_SEC, proc.kill)
+    proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), "process_exec.py"), *cmd], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+    timer = threading.Timer(DOWNLOAD_TIMEOUT_SEC, lambda: os.killpg(proc.pid, signal.SIGKILL) if proc.poll() is None else None)
     timer.start()
     error_lines = []
     try:
@@ -705,9 +742,13 @@ def _run_ytdlp_once(cmd, job):
                 except ValueError:
                     pass
             if line.strip().startswith(("ERROR:", "WARNING:")):
-                error_lines.append(line.strip())
+                error_lines.append(re.sub(r"https?://\S+", "<remote>", line.strip())[:1000])
+                error_lines = error_lines[-20:]
         proc.wait()
     finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
         timed_out = not timer.is_alive()
         timer.cancel()
     return proc.returncode, timed_out, error_lines
@@ -724,7 +765,7 @@ def run_job(job_id):
     outtmpl = os.path.join(outdir, "%(title).120B%(playlist_index&_{0}|)s.%(ext)s")
     base_cmd = [YTDLP, "-f", fmt, "-o", outtmpl, "--no-playlist", "--newline",
            "--concurrent-fragments", str(YTDLP_FRAGMENTS),
-           "--restrict-filenames", "--no-mtime", "--no-progress",
+           "--restrict-filenames", "--no-mtime", "--progress",
            "--write-info-json", "--embed-metadata",
            "--max-filesize", "%dM" % MAX_FILE_SIZE_MB] + cookies_args() + pot_provider_args() + youtube_client_args()
     if job.get("captions"):
@@ -743,7 +784,8 @@ def run_job(job_id):
         returncode, timed_out, error_lines = 1, False, []
         for attempt in range(attempts):
             job["progress"] = 0.0
-            cmd = base_cmd + proxy_for_attempt(attempt) + [job["url"]]
+            proxy_args = proxy_for_attempt(attempt)
+            cmd = base_cmd + proxy_args + ["--downloader-args", "ffmpeg:-http_proxy " + proxy_args[1]] + [job["url"]]
             returncode, timed_out, error_lines = _run_ytdlp_once(cmd, job)
             if returncode == 0 or timed_out:
                 break
@@ -859,17 +901,17 @@ def run_job(job_id):
         try:
             with db() as c:
                 c.execute("""INSERT OR REPLACE INTO library
-                    (id,url,title,uploader,upload_date,duration,view_count,like_count,tags,filename,size,created,content_hash)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (id,url,title,uploader,upload_date,duration,view_count,like_count,tags,filename,size,created,content_hash,owner)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (job_id, job["url"], meta.get("title"), meta.get("uploader"),
                      meta.get("upload_date"), meta.get("duration"), meta.get("view_count"),
                      meta.get("like_count"), meta.get("tags"), job["filename"],
-                     job["size"], job["created"], content_hash))
+                     job["size"], job["created"], content_hash, job.get("owner", "")))
         except Exception:
             pass
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"
-        job["error"] = "Server error: " + str(e)
+        job["error"] = "Processing failed. Check the server log."
 
 def cleanup_once():
     now = time.time()
@@ -917,7 +959,7 @@ def healthz():
         redis_conn.ping()
         checks["redis"] = "ok"
     except Exception as e:
-        checks["redis"] = "error: %s" % e
+        checks["redis"] = "error"
         ok = False
 
     try:
@@ -925,7 +967,7 @@ def healthz():
             c.execute("SELECT 1").fetchone()
         checks["database"] = "ok"
     except Exception as e:
-        checks["database"] = "error: %s" % e
+        checks["database"] = "error"
         ok = False
 
     try:
@@ -933,7 +975,7 @@ def healthz():
         if checks["disk"] != "ok":
             ok = False
     except Exception as e:
-        checks["disk"] = "error: %s" % e
+        checks["disk"] = "error"
         ok = False
 
     return jsonify({"status": "ok" if ok else "degraded", "checks": checks}), (200 if ok else 503)
@@ -946,7 +988,13 @@ def index():
 def preview():
     if rate_limited(client_ip()):
         return jsonify({"error": "Too many requests. Please slow down and try again shortly."}), 429
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a JSON object"), 400
+    if not isinstance(data.get("url", ""), str):
+        return jsonify(error="Invalid URL"), 400
     url = (data.get("url") or "").strip()
     if not re.match(r"^https?://", url):
         return jsonify({"error": "Invalid URL"}), 400
@@ -990,7 +1038,13 @@ def submit():
         return jsonify({"error": "Too many requests. Please slow down and try again shortly."}), 429
     if not has_disk_space():
         return jsonify({"error": "Server storage is full. Try again later."}), 507
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a JSON object"), 400
+    if not isinstance(data.get("urls", []), list) or any(not isinstance(u, str) for u in data.get("urls", [])):
+        return jsonify(error="urls must be a list of strings"), 400
     urls = (data.get("urls") or [])[:MAX_URLS_PER_REQUEST]
     expand_playlist = bool(data.get("expand_playlist"))
     fmt = data.get("format", "1080")
@@ -1009,6 +1063,8 @@ def submit():
     trim_end = parse_timecode(data.get("trim_end"))
     if trim_start is not None and trim_end is not None and trim_start >= trim_end:
         return jsonify({"error": "Trim start must be before trim end."}), 400
+    if job_queue.count >= int(os.getenv("MAX_PENDING_DOWNLOADS", "100")):
+        return jsonify(error="Download queue is full. Please retry later."), 429
     resolved_urls = []
     for u in urls:
         u = (u or "").strip()
@@ -1028,7 +1084,7 @@ def submit():
         if not is_safe_url(u) or not domain_allowed(u):
             continue
         jid = uuid.uuid4().hex[:12]
-        create_job(jid, id=jid, url=u, format=fmt, convert=convert,
+        create_job(jid, id=jid, owner=g.download_owner, url=u, format=fmt, convert=convert,
                    convert_mode=convert_mode, captions=captions,
                    watermark=watermark, watermark_pos=watermark_pos,
                    burn_captions=burn_captions, strip_metadata=strip_meta,
@@ -1047,12 +1103,15 @@ def list_jobs():
     out = []
     for jid in list_job_ids():
         j = get_job_dict(jid)
-        if j:
+        if j and j.get("owner", "") == g.download_owner:
             out.append({k: j.get(k) for k in keys})
     return jsonify({"jobs": out})
 
 @app.post("/api/jobs/<jid>/delete")
 def delete_job(jid):
+    j = get_job_dict(jid)
+    if j and j.get("status") not in ("done", "error"):
+        return jsonify(error="Wait for this job to finish before deleting it."), 409
     delete_job_record(jid)
     return jsonify({"ok": True})
 
@@ -1062,7 +1121,7 @@ def download(jid):
     if not j or j.get("status") != "done" or not j.get("file"):
         abort(404)
     path = os.path.realpath(j["file"])
-    if not path.startswith(os.path.realpath(DOWNLOAD_DIR)) or not os.path.exists(path):
+    if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
     resp = send_file(path, as_attachment=True, download_name=j["filename"])
     return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "file"))
@@ -1076,7 +1135,7 @@ def sub(jid, idx):
     if idx < 0 or idx >= len(subs):
         abort(404)
     path = os.path.realpath(os.path.join(DOWNLOAD_DIR, jid, subs[idx]))
-    if not path.startswith(os.path.realpath(DOWNLOAD_DIR)) or not os.path.exists(path):
+    if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
     resp = send_file(path, as_attachment=True, download_name=subs[idx])
     return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "sub", idx))
@@ -1090,7 +1149,7 @@ def photo(jid, idx):
     if idx < 0 or idx >= len(photos):
         abort(404)
     path = os.path.realpath(os.path.join(DOWNLOAD_DIR, jid, photos[idx]))
-    if not path.startswith(os.path.realpath(DOWNLOAD_DIR)) or not os.path.exists(path):
+    if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
     resp = send_file(path, as_attachment=True, download_name=photos[idx])
     return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "photo", idx))
@@ -1099,9 +1158,15 @@ def photo(jid, idx):
 def export():
     if rate_limited(client_ip()):
         return jsonify({"error": "Too many requests. Please slow down and try again shortly."}), 429
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a JSON object"), 400
+    if not isinstance(data.get("job_ids", []), list) or any(not isinstance(i, str) for i in data.get("job_ids", [])):
+        return jsonify(error="job_ids must be a list of strings"), 400
     job_ids = list(dict.fromkeys(data.get("job_ids") or []))[:MAX_EXPORT_JOBS]
-    jobs = [j for j in (get_job_dict(jid) for jid in job_ids) if j and j.get("status") == "done"]
+    jobs = [j for j in (get_job_dict(jid) for jid in job_ids) if j and j.get("status") == "done" and j.get("owner", "") == getattr(g, "download_owner", "")]
     if not jobs:
         return jsonify({"error": "None of the selected downloads are ready to export."}), 400
 
@@ -1112,13 +1177,13 @@ def export():
     fieldnames = ["filename", "title", "uploader", "hashtags", "upload_date", "view_count", "like_count", "url"]
     rows = []
     used_names = set()
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
         for j in jobs:
             meta = j.get("meta") or {}
             srcs = ([j["file"]] if j.get("file") else []) + \
                    [os.path.join(DOWNLOAD_DIR, j["id"], p) for p in (j.get("photos") or [])]
             for src in srcs:
-                if not os.path.exists(src):
+                if not contained(src, os.path.join(DOWNLOAD_DIR, j['id'])) or not os.path.isfile(src):
                     continue
                 arcname = os.path.basename(src)
                 base, ext = os.path.splitext(arcname)
@@ -1137,7 +1202,7 @@ def export():
         csv_buf = io.StringIO()
         writer = csv.DictWriter(csv_buf, fieldnames=fieldnames)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows({k: csv_cell(v) for k, v in row.items()} for row in rows)
         zf.writestr("manifest.csv", csv_buf.getvalue())
 
     if not rows:
@@ -1164,31 +1229,31 @@ def library():
         if q:
             like = "%" + q + "%"
             rows = c.execute(f"""SELECT * FROM library
-                WHERE title LIKE ? OR uploader LIKE ? OR tags LIKE ?
-                ORDER BY {sort_col} DESC LIMIT 100""", (like, like, like)).fetchall()
+                WHERE owner=? AND (title LIKE ? OR uploader LIKE ? OR tags LIKE ?)
+                ORDER BY {sort_col} DESC LIMIT 100""", (g.download_owner, like, like, like)).fetchall()
         else:
-            rows = c.execute(f"SELECT * FROM library ORDER BY {sort_col} DESC LIMIT 100").fetchall()
+            rows = c.execute(f"SELECT * FROM library WHERE owner=? ORDER BY {sort_col} DESC LIMIT 100", (g.download_owner,)).fetchall()
     return jsonify({"items": [dict(r) for r in rows]})
 
 @app.get("/api/library/export")
 def library_export():
     sort_col = LIBRARY_SORT_COLUMNS.get(request.args.get("sort"), "views")
     with db() as c:
-        rows = c.execute(f"SELECT * FROM library ORDER BY {sort_col} DESC").fetchall()
+        rows = c.execute(f"SELECT * FROM library WHERE owner=? ORDER BY {sort_col} DESC", (g.download_owner,)).fetchall()
     fieldnames = ["title", "uploader", "upload_date", "view_count", "like_count", "tags", "filename", "url", "created"]
     csv_buf = io.StringIO()
     writer = csv.DictWriter(csv_buf, fieldnames=fieldnames)
     writer.writeheader()
     for r in rows:
-        writer.writerow({k: r[k] for k in fieldnames})
+        writer.writerow({k: csv_cell(r[k]) for k in fieldnames})
     data = io.BytesIO(csv_buf.getvalue().encode())
     return send_file(data, as_attachment=True, download_name="library_export.csv", mimetype="text/csv")
 
 @app.get("/api/library/hashtags")
 def library_hashtags():
-    limit = min(max(int(request.args.get("limit", 20) or 20), 1), 100)
+    limit = min(max(request.args.get("limit", 20, type=int) or 20, 1), 100)
     with db() as c:
-        rows = c.execute("SELECT tags, view_count FROM library WHERE tags IS NOT NULL AND tags != ''").fetchall()
+        rows = c.execute("SELECT tags, view_count FROM library WHERE owner=? AND tags IS NOT NULL AND tags != ''", (g.download_owner,)).fetchall()
     counts, weighted = {}, {}
     for r in rows:
         for tag in (t.strip() for t in (r["tags"] or "").split(",")):
@@ -1251,7 +1316,7 @@ textarea:focus,input:focus,select:focus{outline:none;border-color:var(--accent);
 a.dl{display:inline-block;margin-top:8px;background:var(--done);color:var(--done-fg);font-weight:700;
  font-size:13px;padding:8px 14px;border-radius:9px;text-decoration:none}
 .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:10px}
-.toggles{display:flex;gap:8px;flex-shrink:0}
+.toggles{display:flex;gap:8px;flex-wrap:wrap} :focus-visible{outline:2px solid var(--accent);outline-offset:3px} @media(max-width:600px){.top{flex-wrap:wrap}}
 .toggles .btn.ghost{padding:8px 12px;font-size:12px}
 .banner{background:var(--banner-bg);border:1px solid var(--banner-border);color:var(--banner-fg);
  font-size:12px;padding:9px 12px;border-radius:10px;margin-bottom:16px;line-height:1.5}
@@ -1347,7 +1412,7 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
 </div>
 <script>
 const $=s=>document.querySelector(s);
-function esc(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmtSize(b){if(!b)return'';const u=['B','KB','MB','GB'];let i=0,n=b;while(n>=1024&&i<3){n/=1024;i++}return n.toFixed(1)+' '+u[i];}
 
 // ── theme ────────────────────────────────────────────────────────────────
@@ -1491,8 +1556,8 @@ async function submit(){
   poll();
 }
 function metaLine(m){if(!m)return'';const p=[];if(m.uploader)p.push(esc(m.uploader));
-  if(m.view_count)p.push(m.view_count.toLocaleString()+' '+t('views'));
-  if(m.upload_date)p.push(m.upload_date);return p.join(' · ');}
+  if(m.view_count)p.push(esc(m.view_count.toLocaleString())+' '+t('views'));
+  if(m.upload_date)p.push(esc(m.upload_date));return p.join(' · ');}
 
 // ── batch export ─────────────────────────────────────────────────────────
 let selectedForExport=new Set();
@@ -1598,7 +1663,7 @@ async function search(){
   const d=await r.json();
   $('#lib').innerHTML=(d.items||[]).map(it=>`<div class="libitem">
     <div>${esc(it.title||it.filename||'—')}</div>
-    <div class="m">${[esc(it.uploader||''),it.upload_date||'',it.view_count?it.view_count.toLocaleString()+' '+t('views'):'',fmtSize(it.size)].filter(Boolean).join(' · ')}</div>
+    <div class="m">${[esc(it.uploader||''),esc(it.upload_date||''),it.view_count?esc(it.view_count.toLocaleString())+' '+t('views'):'',fmtSize(it.size)].filter(Boolean).join(' · ')}</div>
   </div>`).join('')||`<span>${t('lib_empty')}</span>`;
 }
 async function loadHashtagSuggestions(){

@@ -13,12 +13,11 @@ before deploying. Do not replace live `app.py` with this snapshot.
 
 ## Studio workflow
 
-1. Sign in to the private dashboard and upload a video containing speech.
-2. An RQ worker validates the media and transcribes it locally with Faster-Whisper.
-3. Highlight ranking proposes non-overlapping 15–90 second clips from speech density,
-   repeated topics, and question/explanation cues. It is a heuristic, not a trained
+1. Sign in and choose automatic suggestions or manual timestamp clipping. Upload once; every clip reuses that source.
+2. An RQ worker validates media. Automatic mode uses local Faster-Whisper; manual mode needs no speech/model.
+3. Highlight ranking proposes complete-sentence clips with configurable 5–180 second duration, topic focus and count. It is a heuristic, not a trained
    virality predictor. Exact file hashes open existing projects instead of processing again.
-4. Adjust clip boundaries, crop, 720p/1080p output, branding, captions and silence removal.
+4. Use HH:MM:SS.mmm, timeline handles, player position or transcript sentences to edit ranges. Choose 9:16/16:9/1:1/4:5/source aspect, 720p/1080p, source-dimension quality or compression, branding and captions.
    Add manual clips and correct transcript text. Titles/descriptions/hashtags are editable.
 5. Render and review previews, then export selected clips individually or in a ZIP
    with metadata. History persists across process restarts.
@@ -61,7 +60,11 @@ This is a **single private operator workspace**: anyone with the studio password
 can access all studio projects. It is not a public multi-tenant service. Login
 throttling, signed expiring/revocable cookies, CSRF validation, safe file allowlists,
 local-only media protocols, upload/queue/duration/disk limits and no-store responses
-protect this boundary. The existing public downloader's access model is unchanged.
+protect this boundary. Anonymous legacy downloader jobs/library entries are now browser-owned; configured Basic Auth keeps a shared private workspace. See the review for migration/rollback details.
+
+Lossless H.264/AAC packet copying is available for compatible keyframe cuts without effects. Arbitrary cuts use precise re-encoding. Partial B-frame sources require precise mode.
+
+See [the complete review](docs/REVIEW-2026-12.md) for findings, measurements, limitations and the production readiness assessment.
 
 ## Setup and verification
 

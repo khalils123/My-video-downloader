@@ -30,3 +30,7 @@ If the new release fails:
 Fast disable: STUDIO_ENABLED=0 hides/unregisters the studio; stop its workers/timer
 separately. Existing downloader routes remain active. Never roll back by running
 the former deploy.sh raw-file downloader.
+
+## Privacy constraint for this review release
+
+The legacy library now has an additive `owner` column and Redis jobs carry ownership. Old releases ignore ownership and may show private jobs in their shared listing. Before reverting, require shared SITE_USER/SITE_PASSWORD authentication or maintenance isolation, drain workers and quarantine new private jobs/library state. Do not restore the old public interface over those jobs. Restore a consistent pre-migration snapshot only when its data-loss implications are accepted. The studio data/schema remains separate.

@@ -1,5 +1,8 @@
 import os
 import sys
+import fcntl
+import tempfile
+import hashlib
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TEST_DIR)
@@ -15,6 +18,13 @@ import app as m
 def pytest_configure(config):
     if os.environ.get('ALLOW_DISPOSABLE_REDIS') != '1':
         raise RuntimeError('Tests erase Redis data. Use an isolated test instance and set ALLOW_DISPOSABLE_REDIS=1.')
+    # Independent pytest processes must not flush each other's test databases.
+    key = hashlib.sha256((m.REDIS_HOST + ':' + str(m.REDIS_PORT)).encode()).hexdigest()[:16]
+    config._redis_test_lock = open(os.path.join(tempfile.gettempdir(), 'fv-test-' + key + '.lock'), 'a')
+    try:
+        fcntl.flock(config._redis_test_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError('Another test suite is using this Redis instance; run suites sequentially.')
     try:
         m.redis_conn.ping()
     except Exception as e:
@@ -31,7 +41,6 @@ def app_module(tmp_path):
     and a clean Redis DB for each test, then cleans up after."""
     m.DOWNLOAD_DIR = str(tmp_path)
     m.redis_conn.flushdb()
-    m._rate_hits.clear()
     m.SITE_USER = ""
     m.SITE_PASSWORD = ""
     m.YTDLP_POT_PROVIDER_URL = ""
@@ -41,7 +50,6 @@ def app_module(tmp_path):
     m.YTDLP_JS_RUNTIME = "node"
     yield m
     m.redis_conn.flushdb()
-    m._rate_hits.clear()
     m.SITE_USER = ""
     m.SITE_PASSWORD = ""
     m.YTDLP_POT_PROVIDER_URL = ""

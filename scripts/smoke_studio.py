@@ -12,6 +12,7 @@ import subprocess
 
 if os.getenv('ALLOW_DISPOSABLE_REDIS') != '1':
     raise SystemExit('Set ALLOW_DISPOSABLE_REDIS=1 only for an isolated test Redis.')
+os.environ.pop('STUDIO_REDIS_URL', None)
 os.environ['STUDIO_REDIS_DB']='13'
 os.environ['STUDIO_WHISPER_MODEL']='tiny.en'
 os.environ['STUDIO_DEVICE']='cpu'

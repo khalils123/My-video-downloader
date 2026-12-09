@@ -80,3 +80,13 @@ Only after this gate, back up source/env/SQLite/Redis as described in ROLLBACK.m
 drain existing jobs, switch the release symlink atomically, restart services and
 smoke-test `/healthz`, `/`, `/tools/` and studio authentication. Watch error logs,
 queue depth, RAM and disk. No automated production deployment is performed here.
+
+## Review-release migration notes
+
+Ship the complete checkout, including `security.py`, `egress.py`, and `process_exec.py`; deploying only `studio/` is insufficient. Linux is the supported process-supervision platform. Keep `DOWNLOAD_COOKIE_SECURE=1` (default) on HTTPS; use 0 only for isolated local HTTP development. Browser cookies now identify anonymous download ownership. Back up the library before the additive owner-column migration and retain shared authentication for accessing old unowned entries.
+
+HTTP(S) outbound downloads now traverse a local authenticated guard. Permit worker loopback connections and public destination ports 80/443. HTTP(S) upstream proxies must support CONNECT to numeric IPv4/IPv6 destinations; SOCKS-only providers are not supported by the guard. Check the actual yt-dlp extractor, FFmpeg downloader, gallery downloader and custom PO-token provider on staging. Server firewall/egress ACLs should additionally deny private/link-local destinations for external media workers, with only explicit Redis/PO-provider exceptions. The guard is defense in depth, not an OS sandbox for every third-party plugin.
+
+`STUDIO_MAX_CLIP_SECONDS` defaults to 600 for manual clips; AI preferences allow 5–180 seconds. `MAX_PENDING_DOWNLOADS` defaults to 100. Keep one legacy downloader plus one studio worker initially; the studio budget does not impose a shared hard CPU quota on legacy workers. Enable the private `/studio/api/health` endpoint for operator diagnosis. No new mandatory paid service or model credentials are required.
+
+Set `PUBLIC_ORIGIN=https://fastvideosdownloader.com` (or the exact staging origin) to bind browser mutations to the intended public HTTPS origin behind nginx TLS termination. If unset, the fallback compares the Origin scheme/host to the request Host without assuming Gunicorn receives HTTPS directly.

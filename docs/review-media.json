@@ -1,0 +1,51 @@
+{
+  "fixture": "generated testsrc2 640x360 30fps H264/AAC; no real speakers",
+  "checks": [
+    "precise 9:16",
+    "precise 16:9",
+    "precise 1:1",
+    "precise 4:5",
+    "precise source",
+    "fractional cut: 30 frames, first frame matches source frame 31",
+    "lossless: source video packet SHA256 hashes preserved",
+    "non-keyframe lossless rejected",
+    "video without audio rendered",
+    "corrupted input rejected"
+  ],
+  "tracking_benchmark": {
+    "baseline_seek": {
+      "seconds": [
+        1.2652374150000014,
+        1.2746212680000326,
+        1.2906382709999775
+      ],
+      "median": 1.2746212680000326
+    },
+    "sequential": {
+      "seconds": [
+        0.9679615530000092,
+        0.9805761439999969,
+        0.9613986539999928
+      ],
+      "median": 0.9679615530000092
+    }
+  },
+  "copy_benchmark": {
+    "precise": {
+      "seconds": [
+        0.5335444579999944,
+        0.5348301340000035,
+        0.4317103370000268
+      ],
+      "median": 0.5335444579999944
+    },
+    "lossless": {
+      "seconds": [
+        0.45785333699996045,
+        0.4578952260000051,
+        0.5618373550000229
+      ],
+      "median": 0.4578952260000051
+    }
+  }
+}

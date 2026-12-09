@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 if os.getenv('ALLOW_DISPOSABLE_REDIS') != '1':
     raise SystemExit('Requires ALLOW_DISPOSABLE_REDIS=1 and a disposable Redis instance.')
+os.environ.pop('STUDIO_REDIS_URL', None)
 from werkzeug.security import generate_password_hash
 password=secrets.token_urlsafe(24)
 fixture = Path(tempfile.mkdtemp(prefix='fv-browser-fixture-'))
@@ -56,6 +57,16 @@ try:
         page.set_viewport_size({'width':390,'height':844})
         page.screenshot(path='/tmp/fv-studio-mobile.png',full_page=True)
         assert page.evaluate('() => document.documentElement.scrollWidth <= window.innerWidth'), 'Mobile overflow'
+        page.wait_for_function('() => document.getElementById("source-player").readyState >= 1')
+        page.evaluate('() => { document.getElementById("source-player").currentTime = 2; }')
+        page.locator('#set-start').click()
+        assert page.locator('#start').input_value() == '00:00:02.000'
+        page.locator('#end').fill('00:00:22.000')
+        page.locator('#trim-start').focus()
+        page.locator('#trim-start').press('ArrowRight')
+        assert page.locator('#start').input_value() == '00:00:02.001'
+        page.locator('#aspect').select_option('4:5')
+        page.locator('#quality').select_option('original')
         page.locator('#title').fill('Reviewed title')
         page.get_by_role('button',name='Save changes',exact=True).click()
         page.wait_for_function('() => document.getElementById("message").textContent.includes("Changes saved")')

@@ -1,11 +1,12 @@
-# Validation report — 2026-12-08
+# Initial implementation validation — 2026-12-08
+
+For the subsequent full review, fixes and current results, see [REVIEW-2026-12.md](REVIEW-2026-12.md).
 
 ## Scope and release status
 
 Source baseline: `khalils123/My-video-downloader` commit `aeb1eb4` (main).
 Development branch: `feat/podcast-studio`. No production deployment or VPS changes.
-GitHub denied the publication dry run with HTTP 403; repository selection must be
-updated before a push/PR. Local test results do not establish GitHub Actions status.
+The initial publication dry run returned HTTP 403; access was subsequently corrected and a816b3d was pushed. Local test results do not establish GitHub Actions status.
 
 The original 54 tests passed before changes. All 88 tests passed in the final verification (42.57s). The expanded suite covers existing
 behavior plus auth/CSRF/revocation/throttling, size limits, upload deduplication,

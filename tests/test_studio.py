@@ -16,6 +16,7 @@ from studio.media import captions_ass, crop_expression
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
     # Same disposable Redis instance as existing tests, separate DB.
+    monkeypatch.delenv('STUDIO_REDIS_URL', raising=False)
     monkeypatch.setenv('STUDIO_ENABLED', '1')
     monkeypatch.setenv('STUDIO_SECRET_KEY', 'test-only-secret-key-with-more-than-32-characters')
     monkeypatch.setenv('STUDIO_PASSWORD_HASH', generate_password_hash('test-password'))
@@ -102,7 +103,7 @@ def test_upload_limit(studio):
     assert response.status_code==413
 
 
-@pytest.mark.parametrize('change',[{'start':float('nan')},{'end':200},{'start':10,'end':20},{'resolution':480},{'crop':2},{'tracking':'yes'},{'hashtags':'#wrong'},{'brand':'x'*61}])
+@pytest.mark.parametrize('change',[{'start':float('nan')},{'end':200},{'start':20,'end':20},{'resolution':480},{'crop':2},{'tracking':'yes'},{'hashtags':'#wrong'},{'brand':'x'*61}])
 def test_invalid_clip_edits(studio,change):
     headers=signin(studio);p=project();clip=dict(p['clips'][0],**change)
     response=studio.post(f'/studio/api/projects/{p["id"]}/clips',headers=headers,json=clip)
