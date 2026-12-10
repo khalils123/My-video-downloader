@@ -4,7 +4,10 @@ Observed read-only on 2026-12-07: production `/healthz` reports healthy and `/to
 references `/tools/api/process` and `/tools/api/status`. The user also verified
 `/tools/api/file/{task_id}`. No remote branch in `khalils123/My-video-downloader`
 contains these routes. This branch cannot prove preservation of their implementation.
-No production site files, service settings, database or VPS were modified.
+During the initial implementation, no production site files, service settings,
+database or VPS were modified. The later owner-operated backup and CLI account
+setup are documented in [VPS-CODEX-HANDOFF.md](VPS-CODEX-HANDOFF.md); they do not
+constitute a production release.
 
 Before release, obtain a credential-free copy of the deployed source, templates,
 static assets, dependency manifests and service/nginx configuration. Keep secrets
@@ -36,7 +39,7 @@ New studio endpoints are namespaced `/studio/`:
 | POST `/api/projects/{id}/transcript` | JSON `index`, corrected `text` |
 | POST `/api/projects/{id}/preview` | JSON `clips: [id, ...]` |
 | POST `/api/projects/{id}/export` | Same; selected clips require current previews |
-| POST `/api/projects/{id}/retry` | Retry source analysis |
+| POST `/api/projects/{id}/retry` | Retry the failed analysis, preview or export operation |
 | POST `/api/projects/{id}/delete` | Delete idle project and media |
 | GET `/media/{id}/{file}` | Authenticated, allowlisted, range-capable media |
 | POST `/api/logout` | Revoke the current Redis session |
