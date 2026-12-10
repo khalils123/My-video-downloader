@@ -1,5 +1,8 @@
 # Rollback procedure
 
+For the existing `/opt/vidapp` installation, see [VPS-BACKUP.md](VPS-BACKUP.md)
+for the additive backup helper, its scope, validation and incomplete-result rules.
+
 Never overwrite deployed files one by one. Keep the complete previous release,
 its Python virtual environment, web/worker/nginx unit configuration, and protected
 environment file backup. Back up the downloader and studio SQLite databases using
