@@ -229,9 +229,9 @@ def test_duplicate_detection_flags_repeat_content(app_module, client, tmp_path):
     assert j2["duplicate"].get("title") == "Original"
 
 
-# ── on-download cleanup (the critical WSGI-level fix) ────────────────────
+# ── Repeat downloads and retention ─────────────────────────────────────
 
-def test_file_deleted_after_download(app_module, tmp_path):
+def test_file_can_be_downloaded_again_until_expiration(app_module, tmp_path):
     jid = "cleanup_test_1"
     outdir = os.path.join(app_module.DOWNLOAD_DIR, jid)
     os.makedirs(outdir)
@@ -247,11 +247,15 @@ def test_file_deleted_after_download(app_module, tmp_path):
     _, status, data = dispatch_and_close(app_module, "/api/jobs/%s/file" % jid)
     assert status == 200
     assert data == b"DATA" * 100
+    _, status, data = dispatch_and_close(app_module, "/api/jobs/%s/file" % jid)
+    assert (status, data) == (200, b"DATA" * 100)
+    app_module.redis_conn.hset(app_module.JOB_KEY_PREFIX + jid, "finished", time.time() - 999999)
+    app_module.cleanup_once()
     assert app_module.get_job_dict(jid) is None
     assert not os.path.isdir(outdir)
 
 
-def test_multipart_job_survives_partial_download(app_module):
+def test_multipart_job_survives_complete_download(app_module):
     jid = "cleanup_test_2"
     outdir = os.path.join(app_module.DOWNLOAD_DIR, jid)
     os.makedirs(outdir)
@@ -270,8 +274,8 @@ def test_multipart_job_survives_partial_download(app_module):
     assert app_module.get_job_dict(jid) is not None  # caption not downloaded yet
 
     dispatch_and_close(app_module, "/api/jobs/%s/sub/0" % jid)
-    assert app_module.get_job_dict(jid) is None
-    assert not os.path.isdir(outdir)
+    assert app_module.get_job_dict(jid) is not None
+    assert os.path.isdir(outdir)
 
 
 def test_ttl_sweep_removes_old_undownloaded_jobs(app_module):

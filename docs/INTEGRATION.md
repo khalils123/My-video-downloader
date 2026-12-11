@@ -1,31 +1,35 @@
 # Reconciling production source
 
-Observed read-only on 2026-12-07: production `/healthz` reports healthy and `/tools/`
-references `/tools/api/process` and `/tools/api/status`. The user also verified
-`/tools/api/file/{task_id}`. No remote branch in `khalils123/My-video-downloader`
-contains these routes. This branch cannot prove preservation of their implementation.
-During the initial implementation, no production site files, service settings,
-database or VPS were modified. The later owner-operated backup and CLI account
-setup are documented in [VPS-CODEX-HANDOFF.md](VPS-CODEX-HANDOFF.md); they do not
-constitute a production release.
+The deployed source copy was verified file by file against the private nine-file
+checksum manifest and against the readable files under `/opt/vidapp`. The app
+matched the Git history at `aeb1eb4` apart from the deployed site additions.
+The reconciliation applied those additions to `66b1318`, retaining the guarded
+downloader, browser ownership, process supervision and Studio. The source copy's
+`app.py` SHA256 was
+`73aa3998dd9d4194f6cd28a63b20580a1db965d0346016229ff6b7b38b12212f`.
+The legacy page assets are inline. Production credentials, uploads, installed
+environments, service settings and backups stay private.
 
-Before release, obtain a credential-free copy of the deployed source, templates,
-static assets, dependency manifests and service/nginx configuration. Keep secrets
-and live user uploads out of Git. Record the deployed revision or source checksum.
-Create a release branch from that full source and merge:
+See [the reconciled validation report](RECONCILIATION-2026-12.md) for the test results and staging gaps.
 
-- `studio/`, `requirements-studio.txt`, optional metadata dependencies and docs/tests.
-- `from studio import init_app; init_app(app)` after Flask application configuration.
-- Optional `/studio/` navigation link. Leave existing endpoints/templates intact.
-- Review the small legacy performance changes individually against deployed code.
-- Use a **sibling data directory**, never a child of the old DOWNLOAD_DIR: its old
-  orphan sweep must not see the studio's media or SQLite files.
+The deployed contracts are `GET /healthz`, `POST /tools/api/process`,
+`GET /tools/api/status/{task_id}` and `GET /tools/api/file/{task_id}`.
+Media Tools accepts multipart `file` plus the original operation fields, returns
+`202` with `id` and `status: queued`, and reports `queued`, `running`, `done`
+or `error` while polling. An unreadable upload returns HTTP 400 before enqueue.
+The completed status includes the download URL. Public traffic uses the
+unguessable task ID as a credential. Optional Basic Auth is described in
+[INSTALL.md](INSTALL.md). Test the actual Android client and production
+proxy/PO-token configuration in private staging before approving a release.
 
-Do not manufacture replacement `/tools/api/*` routes based only on their paths.
-Verify actual request fields, authentication, status vocabulary, retention and file
-ownership using deployed source and staging tests. Re-run the Android upload,
-process, polling and download contract against staging. Unknown production features
-cannot be covered by this repository's regression suite.
+The deployed `metadata_remover.pyo` was flattened source text that could not be
+executed as Python. The retained filename now contains a working packet-copy
+CLI, called with `python metadata_remover.pyo <input>`. The original
+`media_cleaner.py` entry point also ships. Avoid direct imports of legacy CLI
+scripts.
+
+Keep Studio data outside the downloader's cleanup tree. Drain the legacy RQ
+queue before switching between releases. See [ROLLBACK.md](ROLLBACK.md).
 
 New studio endpoints are namespaced `/studio/`:
 

@@ -12,6 +12,8 @@ On Ubuntu 22.04/24.04, provision Python 3.10+, venv/build tooling, Redis 6+ (tes
 DejaVu fonts, and nginx. Keep Redis on loopback or a private socket with ACL/auth;
 use TLS if Redis is remote. Do not expose Redis/RQ to the internet. Disk must fit
 originals, previews, exports, ZIPs and nginx upload temp files simultaneously.
+FFmpeg 6.1.1 was used for reconciliation. Verify that the installed build provides
+`-fps_mode`, libx264 and libass. The rotation test fixture uses `-display_rotation`.
 
 ```bash
 sudo apt-get update
@@ -90,3 +92,39 @@ HTTP(S) outbound downloads now traverse a local authenticated guard. Permit work
 `STUDIO_MAX_CLIP_SECONDS` defaults to 600 for manual clips; AI preferences allow 5–180 seconds. `MAX_PENDING_DOWNLOADS` defaults to 100. Keep one legacy downloader plus one studio worker initially; the studio budget does not impose a shared hard CPU quota on legacy workers. Enable the private `/studio/api/health` endpoint for operator diagnosis. No new mandatory paid service or model credentials are required.
 
 Set `PUBLIC_ORIGIN=https://fastvideosdownloader.com` (or the exact staging origin) to bind browser mutations to the intended public HTTPS origin behind nginx TLS termination. If unset, the fallback compares the Origin scheme/host to the request Host without assuming Gunicorn receives HTTPS directly.
+
+## Reconciled Media Tools
+
+The release includes the deployed `/tools/` blueprint and SEO pages. Give the
+web process and legacy RQ workers the same `MEDIA_TOOLS_DIR` and private access
+to it. The default is `/var/lib/vidcapture/media_tools`. The legacy orphan sweep
+only considers downloader job directory names and leaves this directory alone.
+Both Media Tools and downloader jobs share the legacy queue. The web service
+runs retention cleanup on its normal sweep, and the standalone
+`cleanup_media_tools.py` remains compatible with an existing cleanup schedule.
+Set an nginx request-body limit consistent with `MEDIA_TOOLS_MAX_MB` plus 1 MiB
+of multipart overhead. The default upload limit is 100 MiB.
+
+The existing public contract uses a random 128-bit task ID as a bearer
+capability for status and file requests. Clients must treat these URLs as
+private, including access logs and any external error-reporting services. Set
+`MEDIA_TOOLS_REQUIRE_AUTH=1` for additional Basic Auth on Media Tools. With
+site-wide Basic Auth configured, Media Tools uses the same credentials.
+Otherwise the username is `media` and the password comes from
+`MEDIA_TOOLS_PASSWORD`. Release tests exercise the public contract and the
+additional auth mode.
+
+The legacy subtitle tool still uses optional OpenAI Whisper CLI and local
+Argos language packs. Podcast Studio uses Faster-Whisper. To preserve subtitle
+availability, make the CLI and its cached weights available to legacy workers
+when releasing into an environment that already provides them. The deployed
+Real-ESRGAN menu item reports that its GPU frame-processing pipeline is not
+configured. The experimental watermark tools require OpenCV and may skip
+detection when a stable corner region cannot be found. Moving watermark
+output uses nominal frame rate and requires visual review on VFR sources.
+
+Legacy completed files can be downloaded again until retention cleanup. The
+database migration leaves pre-existing library items in the shared
+authenticated workspace. Existing Media Tools RQ jobs with three arguments
+remain readable by the new workers. Drain old and new work before a release
+switch, since an old worker cannot accept the new four-argument payload.

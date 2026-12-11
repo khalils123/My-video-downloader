@@ -82,6 +82,10 @@ import os, re, json, time, uuid, shutil, sqlite3, threading, subprocess, hashlib
 from flask import (Flask, request, jsonify,
                    send_file, render_template_string, abort, Response, g)
 from security import public_url, contained, csv_cell
+from fvd_seo_pages import seo_pages
+from media_tools import bp as media_tools_bp, cleanup_old as cleanup_media_tools
+from studio import init_app as init_studio
+from studio.media import run as run_media_command
 from urllib.parse import urlsplit
 import redis as redis_lib
 from rq import Queue
@@ -170,7 +174,7 @@ REDIS_PORT          = int(os.environ.get("REDIS_PORT", "6379"))
 REDIS_DB            = int(os.environ.get("REDIS_DB", "0"))
 RQ_QUEUE_NAME       = os.environ.get("RQ_QUEUE_NAME", "video-downloader")
 RQ_JOB_TIMEOUT_SEC  = int(os.environ.get("RQ_JOB_TIMEOUT_SEC",
-                          str(DOWNLOAD_TIMEOUT_SEC + CONVERT_TIMEOUT_SEC + WATERMARK_TIMEOUT_SEC + 300)))
+                          str(DOWNLOAD_TIMEOUT_SEC + CONVERT_TIMEOUT_SEC + WATERMARK_TIMEOUT_SEC + 900)))
 # Reserve capacity for the web server and other worker processes. A deployment
 # with more workers can lower this further without changing any existing tool.
 FFMPEG_THREADS = max(1, int(os.environ.get("FFMPEG_THREADS", "2")))
@@ -204,15 +208,15 @@ def require_site_auth():
     if request.path == "/healthz":
         return None
     auth = request.authorization
-    ok = bool(auth) and hmac.compare_digest(auth.username or "", SITE_USER) \
-                     and hmac.compare_digest(auth.password or "", SITE_PASSWORD)
+    ok = bool(auth) and hmac.compare_digest((auth.username or "").encode(), SITE_USER.encode()) \
+                     and hmac.compare_digest((auth.password or "").encode(), SITE_PASSWORD.encode())
     if not ok:
         return Response("Authentication required.", 401,
                         {"WWW-Authenticate": 'Basic realm="Private Video Capture"'})
     return None
 @app.before_request
 def isolate_downloads():
-    if request.path.startswith('/studio/') or request.path == '/healthz':
+    if request.blueprint in {'studio', 'fvd_seo_pages', 'media_tools'} or request.path == '/healthz':
         return
     g.download_cookie = request.cookies.get('fv_download_owner', '')
     if not re.fullmatch(r'[a-f0-9]{64}', g.download_cookie):
@@ -226,6 +230,8 @@ def isolate_downloads():
 
 @app.after_request
 def protect_download_responses(response):
+    if request.blueprint == 'fvd_seo_pages' and (SITE_USER or SITE_PASSWORD):
+        response.headers['Cache-Control'] = 'private, no-store'
     if hasattr(g, 'download_cookie'):
         response.set_cookie('fv_download_owner', g.download_cookie, httponly=True, samesite='Strict',
                             secure=os.getenv("DOWNLOAD_COOKIE_SECURE", "1") == "1", max_age=30*86400)
@@ -426,8 +432,8 @@ def client_ip():
         return request.headers.get("X-Real-IP") or request.remote_addr or "unknown"
     return request.remote_addr or "unknown"
 
-def rate_limited(ip):
-    key = "vidcapture:rate:" + hashlib.sha256(ip.encode()).hexdigest()
+def rate_limited(ip, scope="download"):
+    key = "vidcapture:rate:" + hashlib.sha256(f"{scope}:{ip}".encode()).hexdigest()
     try:
         count = redis_conn.eval("local n=redis.call('INCR',KEYS[1]); "
             "if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n",
@@ -459,7 +465,7 @@ _JOB_JSON_FIELDS = {"meta", "subs", "photos", "served_photos", "served_subs", "d
 _JOB_JSON_DICT_FIELDS = {"meta", "duplicate"}  # these default to {} empty; others default to []
 _JOB_FLOAT_FIELDS = {"progress", "created", "finished"}
 _JOB_INT_FIELDS = {"size", "trim_start", "trim_end"}
-_JOB_BOOL_FIELDS = {"captions", "watermark", "served_file", "burn_captions", "strip_metadata"}
+_JOB_BOOL_FIELDS = {"captions", "watermark", "served_file", "burn_captions", "strip_metadata", "smart_auto", "smart_moving"}
 
 def _encode_field(key, value):
     if value is None:
@@ -544,36 +550,6 @@ def delete_job_record(jid):
     redis_conn.delete(JOB_KEY_PREFIX + jid)
     redis_conn.zrem(JOB_INDEX_KEY, jid)
     shutil.rmtree(os.path.join(DOWNLOAD_DIR, jid), ignore_errors=True)
-
-def all_files_served(j):
-    """True once every file the job produced (main file + all photos + all
-    captions) has been downloaded at least once. Jobs with nothing produced
-    yet (still queued/erroring) are never considered fully served."""
-    expected = (1 if j.get("file") else 0) + len(j.get("photos") or []) + len(j.get("subs") or [])
-    if expected == 0:
-        return False
-    file_ok = (not j.get("file")) or bool(j.get("served_file"))
-    photos_ok = len(set(j.get("served_photos") or [])) >= len(j.get("photos") or [])
-    subs_ok = len(set(j.get("served_subs") or [])) >= len(j.get("subs") or [])
-    return file_ok and photos_ok and subs_ok
-
-def mark_served_and_maybe_cleanup(jid, kind, idx=None):
-    key = JOB_KEY_PREFIX + jid
-    if kind == "file":
-        redis_conn.hset(key, "served_file", "1")
-    elif kind == "photo":
-        served = json.loads(redis_conn.hget(key, "served_photos") or "[]")
-        if idx not in served:
-            served.append(idx)
-        redis_conn.hset(key, "served_photos", json.dumps(served))
-    elif kind == "sub":
-        served = json.loads(redis_conn.hget(key, "served_subs") or "[]")
-        if idx not in served:
-            served.append(idx)
-        redis_conn.hset(key, "served_subs", json.dumps(served))
-    j = get_job_dict(jid)
-    if j and all_files_served(j):
-        delete_job_record(jid)
 
 class _OnCloseWrapper:
     """send_file() responses use direct_passthrough=True, which makes Werkzeug's
@@ -871,6 +847,27 @@ def run_job(job_id):
                     if burn_subtitles(primary, dst, srt_path) and os.path.exists(dst):
                         primary = dst
 
+            # Experimental cleanup. On detection failure, keep original video.
+            if job.get("smart_auto") and job["format"] != "audio" and primary:
+                job["status"] = "watermarking"
+                smart_dir = os.path.join(outdir, "smart_watermark_output")
+                smart_cmd = [
+                    sys.executable,
+                    os.path.join(os.path.dirname(__file__), "smart_watermark_remover.py"),
+                    primary, "--auto", "--workers", "1", "-o", smart_dir
+                ]
+                if job.get("smart_moving"):
+                    smart_cmd.append("--moving")
+                expected = os.path.join(
+                    smart_dir, os.path.splitext(os.path.basename(primary))[0] + "_clean.mp4"
+                )
+                try:
+                    run_media_command(smart_cmd, timeout=600)
+                    if os.path.isfile(expected) and os.path.getsize(expected) > 0:
+                        primary = expected
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    app.logger.warning("Smart watermark processing failed for job %s", job_id)
+
             # optional metadata strip (privacy cleanup; video or audio, final step)
             if job.get("strip_metadata"):
                 job["status"] = "cleaning"
@@ -929,7 +926,7 @@ def cleanup_once():
     try:
         for name in os.listdir(DOWNLOAD_DIR):
             path = os.path.join(DOWNLOAD_DIR, name)
-            if not os.path.isdir(path) or redis_conn.exists(JOB_KEY_PREFIX + name):
+            if not re.fullmatch(r"[a-f0-9]{12}", name) or not os.path.isdir(path) or redis_conn.exists(JOB_KEY_PREFIX + name):
                 continue
             if now - os.path.getmtime(path) > FILE_TTL_MIN * 60:
                 shutil.rmtree(path, ignore_errors=True)
@@ -940,7 +937,8 @@ def cleanup_loop():
     while True:
         try:
             cleanup_once()
-        except redis_lib.RedisError:
+            cleanup_media_tools()
+        except (redis_lib.RedisError, OSError):
             app.logger.exception("Cleanup paused: Redis unavailable")
         time.sleep(300)
 
@@ -1059,6 +1057,8 @@ def submit():
     watermark_pos = watermark_pos if watermark_pos in WATERMARK_PRESETS else "bl"
     burn_captions = bool(data.get("burn_captions"))
     strip_meta = bool(data.get("strip_metadata"))
+    smart_auto = bool(data.get("smart_auto"))
+    smart_moving = smart_auto and bool(data.get("smart_moving"))
     trim_start = parse_timecode(data.get("trim_start"))
     trim_end = parse_timecode(data.get("trim_end"))
     if trim_start is not None and trim_end is not None and trim_start >= trim_end:
@@ -1088,6 +1088,7 @@ def submit():
                    convert_mode=convert_mode, captions=captions,
                    watermark=watermark, watermark_pos=watermark_pos,
                    burn_captions=burn_captions, strip_metadata=strip_meta,
+                   smart_auto=smart_auto, smart_moving=smart_moving,
                    trim_start=trim_start, trim_end=trim_end,
                    status="queued", progress=0.0, file=None,
                    filename=None, error=None, meta={}, subs=[], photos=[],
@@ -1112,7 +1113,8 @@ def delete_job(jid):
     j = get_job_dict(jid)
     if j and j.get("status") not in ("done", "error"):
         return jsonify(error="Wait for this job to finish before deleting it."), 409
-    delete_job_record(jid)
+    if j:
+        delete_job_record(jid)
     return jsonify({"ok": True})
 
 @app.get("/api/jobs/<jid>/file")
@@ -1123,8 +1125,7 @@ def download(jid):
     path = os.path.realpath(j["file"])
     if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
-    resp = send_file(path, as_attachment=True, download_name=j["filename"])
-    return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "file"))
+    return send_file(path, as_attachment=True, download_name=j["filename"])
 
 @app.get("/api/jobs/<jid>/sub/<int:idx>")
 def sub(jid, idx):
@@ -1137,8 +1138,7 @@ def sub(jid, idx):
     path = os.path.realpath(os.path.join(DOWNLOAD_DIR, jid, subs[idx]))
     if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
-    resp = send_file(path, as_attachment=True, download_name=subs[idx])
-    return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "sub", idx))
+    return send_file(path, as_attachment=True, download_name=subs[idx])
 
 @app.get("/api/jobs/<jid>/photo/<int:idx>")
 def photo(jid, idx):
@@ -1151,8 +1151,7 @@ def photo(jid, idx):
     path = os.path.realpath(os.path.join(DOWNLOAD_DIR, jid, photos[idx]))
     if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
-    resp = send_file(path, as_attachment=True, download_name=photos[idx])
-    return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "photo", idx))
+    return send_file(path, as_attachment=True, download_name=photos[idx])
 
 @app.post("/api/export")
 def export():
@@ -1337,8 +1336,25 @@ a.dl{display:inline-block;margin-top:8px;background:var(--done);color:var(--done
 .preview .premove:hover{color:var(--error)}
 """
 
+
+# FVD_UI_SEO_2026_V1
+BASE_CSS += '\n/* FVD_UI_SEO_2026_V1: responsive, accessible site refinements */\n.wrap{max-width:1000px;padding:clamp(16px,3vw,30px) clamp(14px,3vw,26px) 64px}\n.top{flex-wrap:wrap;align-items:center}\n.top h1{font-size:clamp(25px,4vw,36px)}\n.card{box-shadow:0 8px 28px rgba(0,0,0,.06)}\n.btn,.fvd-cta{min-height:44px}\n:focus-visible{outline:3px solid var(--accent);outline-offset:3px}\n.fvd-hero{padding:clamp(20px,4vw,34px);margin:16px 0;border-radius:18px;border:1px solid var(--border);\n background:linear-gradient(120deg,var(--card),var(--bg));}\n.fvd-hero h2{font-size:clamp(23px,4vw,38px);line-height:1.18;margin:0 0 12px;letter-spacing:-.035em}\n.fvd-hero p{color:var(--muted);font-size:15px;line-height:1.7;max-width:68ch}\n.fvd-eyebrow{font-size:11px;font-weight:750;color:var(--accent);letter-spacing:.16em;text-transform:uppercase;margin:0 0 12px}\n.fvd-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}\n.fvd-cta{display:inline-flex;align-items:center;justify-content:center;padding:12px 18px;border-radius:10px;text-decoration:none;\n background:var(--accent);color:var(--btn-fg);font-weight:750}\n.fvd-cta.secondary{background:var(--card);color:var(--fg);border:1px solid var(--border)}\n.fvd-section{margin:26px 0}\n.fvd-section h2{font-size:22px;margin:0 0 12px}\n.fvd-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}\n.fvd-feature{display:block;padding:18px;border:1px solid var(--border);background:var(--card);border-radius:14px;\n text-decoration:none;color:var(--fg)}\n.fvd-feature:hover{border-color:var(--accent);transform:translateY(-1px)}\n.fvd-feature strong{display:block;font-size:15px;margin-bottom:7px}\n.fvd-feature span{display:block;color:var(--muted);font-size:13px;line-height:1.55}\n.fvd-how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}\n.fvd-step{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;font-size:13px;line-height:1.6}\n.fvd-step b{display:block;font-size:14px;margin-bottom:4px}\n.fvd-footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);line-height:1.8}\n.fvd-footer a{color:var(--link);margin-right:16px}\n@media(max-width:700px){.fvd-grid,.fvd-how{grid-template-columns:1fr}.controls{align-items:stretch}\n .controls select,.controls input:not([type=checkbox]){max-width:100%}.fvd-cta{flex:1}.toggles{margin-left:auto}}\n'
+
+
+# FVD_CONTENT_MOBILE_2026_V2
+BASE_CSS += '/* FVD_CONTENT_MOBILE_2026_V2: mobile polish & light rendering */\nhtml{scroll-behavior:smooth}\nbody{overflow-wrap:anywhere}\n.fvd-section{content-visibility:auto;contain-intrinsic-size:auto 380px}\n.fvd-faq details{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin:8px 0}\n.fvd-faq summary{font-weight:700;cursor:pointer;min-height:28px}\n.fvd-faq p{margin:9px 0 2px;color:var(--muted);line-height:1.7}\n.fvd-guides p{color:var(--muted);line-height:1.75;max-width:76ch}\n.fvd-guide-nav{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}\n.fvd-guide-nav a{color:var(--link);padding:8px 0}\n@media(max-width:700px){.wrap{padding-left:14px;padding-right:14px}\n .top{gap:12px}.controls{gap:9px}.controls .btn{width:100%;margin:5px 0}\n .controls select{min-height:44px;flex:1 1 135px}.controls input:not([type=checkbox]){min-height:44px}\n .fvd-hero{padding:20px 16px}.fvd-feature{padding:16px}.fvd-actions a{width:100%}\n .fvd-footer a{display:inline-block;padding:7px 2px}}\n@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}}\n'
+
 APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Private Video Capture</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Fast Videos Downloader | Video Downloader &amp; Free Media Tools</title>
+<meta name="description" content="Download media you own or have permission to use. Edit, compress, convert video, clean audio, create GIFs and generate thumbnails with Fast Videos Downloader.">
+<link rel="canonical" href="https://fastvideosdownloader.com/">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Fast Videos Downloader — Video &amp; Media Tools">
+<meta property="og:description" content="Download permitted media and use online video editing, compression, conversion and GIF tools.">
+<meta property="og:url" content="https://fastvideosdownloader.com/">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Fast Videos Downloader","url":"https://fastvideosdownloader.com/"}</script>
 <style>""" + BASE_CSS + """</style></head>
 <body><div class="wrap">
  <div class="top">
@@ -1350,7 +1366,21 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
   </div>
  </div>
  <div class="banner" data-i18n="banner">For content you own or are licensed to download — your own uploads, client or product footage, and public-domain / Creative-Commons material. Watermark removal is for your own content only (e.g. cross-posting your own video to another platform).</div>
- <div class="card">
+ <!-- media-tools-homepage-entry-v1 -->
+ <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-color:var(--accent)">
+  <div style="flex:1;min-width:205px">
+   <div style="font-size:17px;font-weight:800;margin-bottom:4px">Media Tools Studio</div>
+   <div class="note" style="margin:0">Edit, compress, convert, enhance, generate subtitles, clean audio, and make GIFs or thumbnails.</div>
+  </div>
+  <a href="/tools/" class="btn" style="display:inline-block;text-decoration:none;margin-left:0;white-space:nowrap">Open Media Tools</a>
+ </div>
+ <section class="fvd-hero" aria-label="Welcome to Fast Videos Downloader">
+  <div class="fvd-eyebrow">Video downloader &amp; creator tools</div>
+  <h2>Download, edit and convert videos in one place</h2>
+  <p>Save videos you own or are allowed to download. Upload your own media to compress videos, convert formats, edit clips, clean audio and make GIFs — with simple tools that work on mobile.</p>
+  <div class="fvd-actions"><a class="fvd-cta" href="#download-form">Download a video</a><a class="fvd-cta secondary" href="/tools/">Open Media Tools</a></div>
+ </section>
+ <div id="download-form" class="card">
   <textarea id="urls" data-i18n-ph="urls_ph" placeholder="Paste one or more links, one per line…"></textarea>
   <div id="previews"></div>
   <div class="controls">
@@ -1382,6 +1412,8 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
    </select>
    <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="burncc" style="width:auto;accent-color:#F6A73B"> <span data-i18n="burn_captions_label">Auto-burn captions (Whisper)</span></label>
    <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="stripmeta" style="width:auto;accent-color:#F6A73B"> <span data-i18n="strip_metadata_label">Strip metadata (privacy)</span></label>
+   <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="smartauto" style="width:auto;accent-color:#F6A73B"> Auto-detect watermark (experimental)</label>
+   <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="smartmoving" style="width:auto;accent-color:#F6A73B"> Track moving watermark (experimental; requires auto-detect)</label>
    <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="expandpl" style="width:auto;accent-color:#F6A73B"> <span data-i18n="expand_playlist_label">Import playlist/channel (all videos)</span></label>
    <label data-i18n="trim_label">Trim</label>
    <input id="trimstart" data-i18n-ph="trim_start_ph" placeholder="Start (mm:ss)" style="width:110px">
@@ -1409,6 +1441,38 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
   <div id="lib" class="note"></div>
   <div id="hashtagSuggest" class="note"></div>
  </div>
+ <section class="fvd-section" aria-label="Free media tools">
+  <h2>Explore media tools</h2>
+  <div class="fvd-grid">
+   <a class="fvd-feature" href="/video-compressor/"><strong>Video compressor</strong><span>Reduce video file sizes with adjustable quality settings.</span></a>
+   <a class="fvd-feature" href="/video-converter/"><strong>Video converter</strong><span>Convert your own clips and audio files to useful formats.</span></a>
+   <a class="fvd-feature" href="/video-editor/"><strong>Video editor</strong><span>Trim, rotate and adjust your videos using a web-based workspace.</span></a>
+   <a class="fvd-feature" href="/tools/"><strong>More media tools</strong><span>Create GIFs and thumbnails, clean audio and explore optional subtitle features.</span></a>
+  </div>
+ </section>
+ <section class="fvd-section" aria-label="How to use the downloader">
+  <h2>How it works</h2>
+  <div class="fvd-how">
+   <div class="fvd-step"><b>1. Paste a link</b>Use a video URL for content you own or have permission to save.</div>
+   <div class="fvd-step"><b>2. Choose settings</b>Select resolution and any optional processing features.</div>
+   <div class="fvd-step"><b>3. Save your file</b>Download it after processing finishes. Site compatibility varies.</div>
+  </div>
+ </section>
+ <section class="fvd-section fvd-guides" aria-label="About the video tools">
+  <h2>Video downloads, editing and file conversion</h2>
+  <p>Fast Videos Downloader brings common media tasks together in a browser. For videos you own or are authorized to process, paste a supported link in the downloader, choose your settings, and save the result when the job completes. Available source platforms and formats can change, so some links will not work.</p>
+  <p>Already have a video on your device? Open Media Tools to upload it for compression, conversion, trimming or audio processing. Compressing usually reduces file size at the expense of some quality, while converting changes the format to suit another device or application.</p>
+  <div class="fvd-guide-nav"><a href="/video-compressor/">Compression guide</a><a href="/video-converter/">Conversion guide</a><a href="/video-editor/">Editing guide</a></div>
+ </section>
+ <section class="fvd-section fvd-faq" aria-label="Frequently asked questions">
+  <h2>Frequently asked questions</h2>
+  <details><summary>Can I use the downloader on an iPhone?</summary><p>Yes, the website is designed for mobile browsers. File downloads and supported output formats depend on your device and browser.</p></details>
+  <details><summary>What videos can I download or edit?</summary><p>Use videos you created, own, or have permission to download and edit. Respect each source platform's terms and the rights of other creators.</p></details>
+  <details><summary>Does compression reduce video quality?</summary><p>Often, yes. Smaller files normally involve a tradeoff between size and image detail. Try a higher-quality setting if the result is too blurry.</p></details>
+  <details><summary>Are uploaded videos kept permanently?</summary><p>Media Tools uploads are intended to be temporary and are subject to the server's configured cleanup schedule. Do not upload sensitive files unless you are comfortable with server-side processing.</p></details>
+ </section>
+ <footer class="fvd-footer"><a href="/">Home</a><a href="/tools/">Media Tools</a><a href="/video-compressor/">Compressor</a><a href="/video-converter/">Converter</a><a href="/video-editor/">Editor</a>
+ <p>Use only content you own or are authorized to process. Some external video services restrict downloading.</p></footer>
 </div>
 <script>
 const $=s=>document.querySelector(s);
@@ -1541,7 +1605,7 @@ async function submit(){
   $('#submitErr').textContent='';
   try{
     const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({urls,format:$('#fmt').value,convert:$('#conv').value,convert_mode:$('#cmode').value,captions:$('#caps').checked,watermark:$('#wm').checked,watermark_pos:$('#wmpos').value,burn_captions:$('#burncc').checked,strip_metadata:$('#stripmeta').checked,expand_playlist:$('#expandpl').checked,trim_start:$('#trimstart').value,trim_end:$('#trimend').value})});
+      body:JSON.stringify({urls,format:$('#fmt').value,convert:$('#conv').value,convert_mode:$('#cmode').value,captions:$('#caps').checked,watermark:$('#wm').checked,watermark_pos:$('#wmpos').value,burn_captions:$('#burncc').checked,strip_metadata:$('#stripmeta').checked,smart_auto:$('#smartauto').checked,smart_moving:$('#smartmoving').checked,expand_playlist:$('#expandpl').checked,trim_start:$('#trimstart').value,trim_end:$('#trimend').value})});
     if(!r.ok){
       const d=await r.json().catch(()=>({}));
       $('#submitErr').textContent=d.error||'Something went wrong. Please try again.';
@@ -1627,7 +1691,7 @@ function subLabel(s){const p=s.split('.');return p.length>=2?p[p.length-2]:'srt'
 function copyDesc(el){navigator.clipboard.writeText(el.getAttribute('data-desc')||'');const prevText=el.textContent;el.textContent=t('copied');setTimeout(()=>el.textContent=prevText,1200);}
 function doneExtra(j){
   const m=j.meta||{};
-  const save=j.filename?`<div><a class="dl" href="/api/jobs/${j.id}/file">${t('save_file')}</a></div>`:'';
+  const save=j.filename?`<div><a class="dl" href="/api/jobs/${j.id}/file">${isAppleMobileForSave() ? 'Save to iPhone' : t('save_file')}</a>${isAppleMobileForSave() ? '<div style="font-size:12px;opacity:.8;margin:5px 0 9px">Saved files appear in your browser downloads. Open the video in Files, tap Share, then Save Video if available.</div>' : ''}</div>`:'';
   const photos=(j.photos&&j.photos.length)?`<div class="subrow">${t('photos_prefix')} ${j.photos.map((p,i)=>`<a class="subdl" href="/api/jobs/${j.id}/photo/${i}">${t('photo')} ${i+1}</a>`).join('')}</div>`:'';
   const tags=(m.hashtags&&m.hashtags.length)?`<div class="tags">${m.hashtags.map(h=>'#'+esc(h)).join(' ')}</div>`:'';
   const subs=(j.subs&&j.subs.length)?`<div class="subrow">${t('captions_prefix')} ${j.subs.map((s,i)=>`<a class="subdl" href="/api/jobs/${j.id}/sub/${i}">${esc(subLabel(s))}</a>`).join('')}</div>`:'';
@@ -1637,7 +1701,11 @@ function doneExtra(j){
 }
 async function del(id){await fetch('/api/jobs/'+id+'/delete',{method:'POST'});poll();}
 let autoDownloaded=new Set();
+/* FVD_IOS_SAVE_V1: iPhone uses manual Save to avoid duplicate downloads. */
+function isAppleMobileForSave(){return /iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);}
 function maybeAutoDownload(list){
+  if (isAppleMobileForSave()) return;
+
   for(const j of list){
     if(j.status==='done'&&j.filename&&!autoDownloaded.has(j.id)){
       autoDownloaded.add(j.id);
@@ -1689,8 +1757,10 @@ poll();
 </script>
 </body></html>"""
 
-from studio import init_app as init_studio
+app.register_blueprint(media_tools_bp)
+app.register_blueprint(seo_pages)
 init_studio(app)
+
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8000)

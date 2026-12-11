@@ -6,10 +6,10 @@ ZIP exports, duplicate detection and English/Urdu theme controls remain in place
 The studio is disabled by default and uses its own SQLite database, media directory,
 Redis queue, authentication cookie, and worker processes.
 
-**Deployment status:** this branch is not deployed. Public GitHub source at
-`aeb1eb4` differs from production: the live `/tools/` page and `/tools/api/*` routes
-are absent here. Merge the additive module into the current production source
-before deploying. Do not replace live `app.py` with this snapshot.
+**Deployment status.** This feature branch is a release candidate. It combines
+the deployed Media Tools, SEO pages, mobile save behavior and watermark tools
+with the reviewed downloader and Podcast Studio. See the [integration notes](docs/INTEGRATION.md)
+for source provenance, API compatibility and remaining staging checks.
 
 ## Studio workflow
 

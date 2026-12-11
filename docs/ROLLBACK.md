@@ -37,3 +37,9 @@ the former deploy.sh raw-file downloader.
 ## Privacy constraint for this review release
 
 The legacy library now has an additive `owner` column and Redis jobs carry ownership. Old releases ignore ownership and may show private jobs in their shared listing. Before reverting, require shared SITE_USER/SITE_PASSWORD authentication or maintenance isolation, drain workers and quarantine new private jobs/library state. Do not restore the old public interface over those jobs. Restore a consistent pre-migration snapshot only when its data-loss implications are accepted. The studio data/schema remains separate.
+
+Media Tools shares the legacy RQ queue. Drain that queue before switching back
+to the old web and worker code. Keep `MEDIA_TOOLS_DIR` and protect queued
+uploads and bearer task URLs during rollback. After the switch, verify both
+repeat downloads and the Media Tools upload/status/file flow under the
+intended authentication policy.

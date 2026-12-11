@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Strip common media metadata without re-encoding audio or video."""
+
+import argparse
+from pathlib import Path
+
+from studio.media import run
+
+
+def remove_metadata(input_path, output_path=None):
+    source = Path(input_path).resolve(strict=True)
+    if not source.is_file():
+        raise ValueError("Input must be a media file")
+    target = (
+        Path(output_path).resolve()
+        if output_path is not None
+        else source.with_name(source.stem + "_clean" + source.suffix)
+    )
+    if target.exists():
+        raise FileExistsError(target)
+    # Reserve the destination so cleanup after a failed encode only removes our file.
+    target.touch(exist_ok=False)
+    try:
+        run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+             "-protocol_whitelist", "file,pipe", "-i", str(source),
+             "-map", "0:v?", "-map", "0:a?", "-map_metadata", "-1",
+             "-map_chapters", "-1", "-map_metadata:s", "-1", "-c", "copy", str(target)],
+            timeout=300,
+        )
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return str(target)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input")
+    print("Cleaned file:", remove_metadata(parser.parse_args().input))
