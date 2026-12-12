@@ -11,7 +11,7 @@ import numpy as np
 
 from studio.media import FORMATS, probe, run
 
-INPUT_OPTIONS = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', FORMATS, '-enable_drefs', '0']
+INPUT_OPTIONS = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', FORMATS]
 
 EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v'}
 

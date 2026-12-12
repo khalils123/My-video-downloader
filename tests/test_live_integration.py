@@ -19,10 +19,10 @@ def media(app_module, tmp_path, monkeypatch):
     return app_module
 
 
-def upload(client, payload, **options):
+def upload(client, payload, *, filename="video.mp4", **options):
     return client.post(
         "/tools/api/process",
-        data={"file": (io.BytesIO(payload), "video.mp4"), **options},
+        data={"file": (io.BytesIO(payload), filename), **options},
     )
 
 
@@ -222,3 +222,35 @@ def test_metadata_cli_preserves_video_packets(tmp_path):
     assert original["format"]["tags"]["title"] == "private fixture"
     assert "title" not in clean["format"].get("tags", {})
     assert clean["packets"] == original["packets"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires FFmpeg")
+@pytest.mark.parametrize(("extension", "codec_args", "operation"), [
+    ("webm", ["-c:v", "libvpx-vp9", "-c:a", "libopus"], "compress"),
+    ("wav", ["-vn", "-c:a", "pcm_s16le"], "denoise"),
+])
+def test_media_accepts_non_mov_demuxers(media, client, tmp_path, extension, codec_args, operation):
+    source = tmp_path / f"source.{extension}"
+    run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=15:d=1",
+         "-f", "lavfi", "-i", "sine=d=1", "-threads", "1", *codec_args, str(source)])
+    response = upload(client, source.read_bytes(), filename=source.name, operation=operation)
+    assert response.status_code == 202, response.json
+    SimpleWorker([media.job_queue], connection=media.rq_redis_conn).work(
+        burst=True, logging_level="WARNING"
+    )
+    status = client.get(f"/tools/api/status/{response.json['id']}").json
+    assert status["status"] == "done", status
+    assert status["size"] > 0
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires FFmpeg")
+def test_tracker_samples_webm_by_timestamp(tmp_path):
+    pytest.importorskip("cv2")
+    from studio.media import track_faces
+
+    source = tmp_path / "source.webm"
+    run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=23:d=8",
+         "-c:v", "libvpx-vp9", "-threads", "1", str(source)])
+    points = track_faces(source, 1.25, 4)
+    assert [timestamp for timestamp, _ in points] == [0, 2]
+    assert all(0 <= center <= 1 for _, center in points)

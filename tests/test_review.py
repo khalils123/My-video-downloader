@@ -387,8 +387,9 @@ def test_shared_authenticated_workspace_owner(app_module, client):
     )
 
 
-def test_long_tracking_expression_stays_bounded(monkeypatch):
+def test_long_tracking_expression_stays_bounded(monkeypatch, tmp_path):
     import sys
+    from studio import media
     from studio.media import track_faces, crop_expression
 
     class Frame:
@@ -406,13 +407,17 @@ def test_long_tracking_expression_stays_bounded(monkeypatch):
         data=SimpleNamespace(haarcascades=""),
         CascadeClassifier=lambda *_: SimpleNamespace(detectMultiScale=lambda *a, **kw: []),
         VideoCapture=lambda *_: cap,
-        CAP_PROP_POS_MSEC=0,
-        CAP_PROP_FPS=1,
+        CAP_FFMPEG=0,
         COLOR_BGR2GRAY=2,
         resize=lambda *a, **kw: Frame(),
         cvtColor=lambda *a: Frame(),
     )
     monkeypatch.setitem(sys.modules, "cv2", fake)
-    points = track_faces("synthetic", 0, 600)
+    with patch.object(media, "run") as sample_frames:
+        points = track_faces(tmp_path / "synthetic", 0, 600)
+    sample_frames.assert_called_once()
+    cmd = sample_frames.call_args.args[0]
+    assert cmd[cmd.index("-vf") + 1].startswith("fps=2,")
+    assert cmd[cmd.index("-t") + 1] == "600"
     assert 1 <= len(points) <= 40
     assert len(crop_expression(points)) < 2000

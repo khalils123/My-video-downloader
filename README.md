@@ -9,7 +9,8 @@ Redis queue, authentication cookie, and worker processes.
 **Deployment status.** This feature branch is a release candidate. It combines
 the deployed Media Tools, SEO pages, mobile save behavior and watermark tools
 with the reviewed downloader and Podcast Studio. See the [integration notes](docs/INTEGRATION.md)
-for source provenance, API compatibility and remaining staging checks.
+for source provenance, API compatibility and remaining staging checks. See the [pre-production plan](docs/PREPRODUCTION.md)
+for staging evidence, release gates, backup and rollback.
 
 ## Studio workflow
 

@@ -19,6 +19,10 @@ def db():
         )
         conn.execute("CREATE INDEX IF NOT EXISTS content_hash ON projects(hash)")
         conn.execute("CREATE INDEX IF NOT EXISTS project_updated ON projects(updated DESC)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS project_status "
+            "ON projects(json_extract(data, '$.status'))"
+        )
         with conn:
             yield conn
     finally:
@@ -47,6 +51,18 @@ def history(limit=100):
             "SELECT data FROM projects ORDER BY updated DESC LIMIT ?", (limit,)
         ).fetchall()
     return [json.loads(row["data"]) for row in rows]
+
+
+def count_with_statuses(statuses):
+    if not statuses:
+        return 0
+    parameters = tuple(statuses)
+    placeholders = ",".join("?" for _ in parameters)
+    with db() as c:
+        return c.execute(
+            f"SELECT count(*) FROM projects WHERE json_extract(data, '$.status') IN ({placeholders})",
+            parameters,
+        ).fetchone()[0]
 
 
 def duplicate(digest):

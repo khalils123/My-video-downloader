@@ -166,21 +166,34 @@ def track_faces(source, start, duration, fallback=0.5):
     import cv2
 
     cv2.setNumThreads(1)
+    # OpenCV reports the container time base as FPS for some WebM inputs.
+    # Sample by decoder timestamps with FFmpeg, then read the small frames in order.
+    with tempfile.TemporaryDirectory(prefix="tracking-", dir=Path(source).parent) as temp:
+        sampled = Path(temp) / "samples.mkv"
+        run(
+            [
+                FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-protocol_whitelist", PROTOCOLS, "-format_whitelist", FORMATS,
+                "-threads", "1", "-ss", str(start), "-i", str(source),
+                "-t", str(duration), "-an", "-sn", "-dn", "-filter_threads", "1",
+                "-vf", "fps=2,scale=480:480:force_original_aspect_ratio=decrease,format=gray",
+                "-c:v", "ffv1", "-threads", "1", str(sampled),
+            ],
+            timeout=600,
+        )
+        return _track_sampled_faces(cv2, sampled, duration, fallback)
+
+
+def _track_sampled_faces(cv2, sampled, duration, fallback):
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    cap = cv2.VideoCapture(str(source))
+    cap = cv2.VideoCapture(str(sampled), cv2.CAP_FFMPEG)
     points, center, previous, pending, votes = [], fallback, {}, None, 0
-    cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30
-    stride = max(1, round(fps / 2))
     try:
         for step in range(math.ceil(duration * 2)):
             t = step / 2
             ok, frame = cap.read()
-            for _ in range(stride - 1):
-                cap.grab()
             if not ok:
                 break
-            frame = cv2.resize(frame, (480, max(2, round(frame.shape[0] * 480 / frame.shape[1]))))
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             faces = cascade.detectMultiScale(
                 gray, scaleFactor=1.12, minNeighbors=5, minSize=(25, 25)

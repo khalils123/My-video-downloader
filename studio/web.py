@@ -225,7 +225,7 @@ def upload():
         abort(429, "Hourly upload limit reached.")
     root().mkdir(parents=True, exist_ok=True, mode=0o700)
     with connection().lock("fvstudio:upload", timeout=1800, blocking_timeout=0.1):
-        active = sum(p["status"] in jobs.BUSY for p in store.history(10000))
+        active = store.count_with_statuses(jobs.BUSY)
         if active >= setting("MAX_PENDING", 10):
             abort(429, "Processing queue is full. Please wait.")
         if shutil.disk_usage(root()).free < setting("MIN_FREE_MB", 4096) * 1024**2:

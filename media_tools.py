@@ -26,11 +26,12 @@ ROOT = Path(os.environ.get('MEDIA_TOOLS_DIR', '/var/lib/vidcapture/media_tools')
 LIMIT = min(max(int(os.environ.get('MEDIA_TOOLS_MAX_MB', '100')), 1), 250) * 1024 * 1024
 LIFETIME = 60 * 60
 ALLOWED = {'.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi', '.mp3', '.wav', '.m4a', '.flac'}
-# Keep untrusted uploads on local, self-contained demuxers.
+# Keep untrusted uploads on local, self-contained demuxers. The MOV demuxer
+# defaults to disabled external data references. Its private options are rejected
+# by other demuxers, so do not pass them to every input.
 INPUT_OPTIONS = [
     '-protocol_whitelist', 'file,pipe',
     '-format_whitelist', 'mov,matroska,webm,avi,mp3,wav,flac',
-    '-enable_drefs', '0',
 ]
 TASK_ID = re.compile(r'^[a-f0-9]{32}$')
 

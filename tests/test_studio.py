@@ -255,3 +255,23 @@ def test_transcript_cache_invalidates_when_model_changes(studio):
         assert store.get(p['id'])['transcript']['model']=='new-model'
         jobs.process(p['id'],'analyze')
         assert transcribe.call_count==1
+
+
+def test_upload_capacity_counts_old_active_projects(studio, monkeypatch):
+    monkeypatch.setenv("STUDIO_MAX_PENDING", "1")
+    store.save(dict(id="old-active", hash="old", status="analyzing"))
+    # Newer inactive projects must never hide an active project from admission.
+    with store.db() as conn:
+        conn.execute("UPDATE projects SET updated=0 WHERE id='old-active'")
+        conn.executemany(
+            "INSERT INTO projects VALUES (?, ?, ?, ?)",
+            ((f"ready-{i}", f"hash-{i}", float(i + 1), '{"status":"ready"}') for i in range(10_001)),
+        )
+    assert store.count_with_statuses(jobs.BUSY) == 1
+    response = studio.post(
+        "/studio/api/projects",
+        headers=signin(studio),
+        data={"file": (io.BytesIO(b"unused fixture"), "sample.mp4")},
+    )
+    assert response.status_code == 429
+    assert "queue is full" in response.json["error"]
