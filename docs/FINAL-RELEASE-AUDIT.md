@@ -1,5 +1,10 @@
 # Final release audit
 
+Current operational checkpoint: [2026-12-12 backup and release status](RELEASE-CHECKPOINT-2026-12-12.md).
+The administrator-reported fresh backup advances backup evidence only; deployment
+remains unapproved. See [the off-host restore runbook](OFF-HOST-RESTORE.md).
+The results below remain the historical audit record.
+
 ## Recommendation
 
 **NO-GO.** The installed Ubuntu FFmpeg package is `7:6.1.1-3ubuntu5`.

@@ -1,5 +1,10 @@
 # Rollback procedure
 
+For secure off-host recovery of the fresh production backup, use
+[OFF-HOST-RESTORE.md](OFF-HOST-RESTORE.md) and the
+[2026-12-12 checkpoint](RELEASE-CHECKPOINT-2026-12-12.md). Neither document
+authorizes production restoration or cutover.
+
 For the existing `/opt/vidapp` installation, see [VPS-BACKUP.md](VPS-BACKUP.md)
 for the additive backup helper, its scope, validation and incomplete-result rules.
 
