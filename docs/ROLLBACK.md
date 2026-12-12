@@ -1,5 +1,7 @@
 # Rollback procedure
 
+Operator entry point: [consolidated administrator runbook](ADMINISTRATOR-RUNBOOK.md).
+
 For secure off-host recovery of the fresh production backup, use
 [OFF-HOST-RESTORE.md](OFF-HOST-RESTORE.md) and the
 [2026-12-12 checkpoint](RELEASE-CHECKPOINT-2026-12-12.md). Neither document

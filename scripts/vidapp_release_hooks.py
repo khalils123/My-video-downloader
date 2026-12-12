@@ -76,6 +76,7 @@ def hooks(config, action, args):
                 raise RuntimeError("Queues are not idle; preserve maintenance and inspect outstanding jobs")
             time.sleep(2)
     elif action == "smoke":
+        run([*config["verify_release"], "--runtime"])
         run([*config["smoke"], *args])
     elif action == "leave":
         gate.unlink(missing_ok=True)

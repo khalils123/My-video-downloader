@@ -14,6 +14,8 @@ for staging evidence, release gates, backup and rollback. The [final audit](docs
 records the current release recommendation. The [deployment rehearsal](docs/DEPLOYMENT-REHEARSAL.md)
 records restore and rollback evidence and the approved-window procedure.
 
+For maintenance and recovery commands, start with the [consolidated administrator runbook](docs/ADMINISTRATOR-RUNBOOK.md). Production execution remains gated on explicit authorization.
+
 ## Studio workflow
 
 1. Sign in and choose automatic suggestions or manual timestamp clipping. Upload once; every clip reuses that source.

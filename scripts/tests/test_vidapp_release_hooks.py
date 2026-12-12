@@ -37,3 +37,33 @@ class SiteHookTests(unittest.TestCase):
         with patch.object(site.subprocess, "run", return_value=result):
             with self.assertRaisesRegex(ValueError, "Duplicate FastVideos"):
                 site.check_ingress(result.args, ["fastvideosdownloader.com"])
+
+
+class MediaPathTests(unittest.TestCase):
+    def test_absolute_approved_path_required(self):
+        import sys
+        with patch.dict(sys.modules, {'vidapp_release_hooks': site}):
+            from scripts.vidapp_release_preflight import verify_media_path
+        verify_media_path('PATH=/opt/media:/usr/bin OTHER=value', '/opt/media')
+        for value in ('', 'PATH=/usr/bin:/opt/media', 'PATH=/opt/media::/usr/bin', 'PATH=/opt/media:relative'):
+            with self.assertRaises(ValueError):
+                verify_media_path(value, '/opt/media')
+
+    def test_running_process_environment_override_refused(self):
+        import sys
+        with patch.dict(sys.modules, {'vidapp_release_hooks': site}):
+            from scripts import vidapp_release_preflight as preflight
+        with patch.object(Path, 'read_bytes', return_value=b'PATH=/usr/bin\0SECRET=do-not-log\0'):
+            with self.assertRaises(ValueError):
+                preflight.verify_process_media_path(123, '/opt/media')
+        with patch.object(Path, 'read_bytes', return_value=b'PATH=/opt/media:/usr/bin\0'):
+            preflight.verify_process_media_path(123, '/opt/media')
+
+    def test_smoke_checks_runtime_before_media_canary(self):
+        with tempfile.TemporaryDirectory() as work:
+            settings = {'gate': str(Path(work) / 'maintenance'),
+                        'verify_release': ['/fixture/preflight'], 'smoke': ['/fixture/canary']}
+            with patch.object(site, 'run', side_effect=ValueError('runtime invalid')) as run:
+                with self.assertRaises(ValueError):
+                    site.hooks(settings, 'smoke', ['candidate'])
+                run.assert_called_once_with(['/fixture/preflight', '--runtime'])

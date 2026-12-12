@@ -1,5 +1,7 @@
 # Release checkpoint — 2026-12-12
 
+Operator entry point: [consolidated administrator runbook](ADMINISTRATOR-RUNBOOK.md).
+
 ## Decision and scope
 
 **HOLD: production deployment and maintenance changes are not authorized.**
@@ -108,3 +110,41 @@ presented as a successful restoration or a newly passed integration suite.
 
 No production, main-branch, backup, model or reasoning settings were modified
 by this checkpoint documentation update.
+
+## Follow-up release preparation
+
+The [administrator runbook](ADMINISTRATOR-RUNBOOK.md) now consolidates native-media
+provenance and binary selection, nginx duplicate removal, account/permission
+migration, host-sized worker limits, stable hooks and rollback. New recovery
+scripts verify and extract the repository backup format on a separate Ubuntu VM
+without root, without recreating links and without executing restored jobs.
+The portable kit contains only allowlisted public scripts/docs. Control Python
+dependencies have a separate hashed Python3.12/Linux x86_64 lock; application
+requirements are unchanged.
+
+Local validation of this preparation (not production validation):
+
+- Initial release-tools regression: 33 tests passed.
+- Focused recovery/packager/hook run after additional tests: 15 passed.
+- Focused hooks/rollback run after post-start PATH protection: 11 passed.
+  These overlapping runs cover 38 distinct tests, not 59 distinct tests.
+- Real synthetic SQLite/archive recovery also completed via the command-line
+  helper. This was fixture data and contained no Redis RDB.
+- Worker slice syntax passed `systemd-analyze --user verify`. System-mode
+  verification was unavailable due to `/run/systemd` permissions; live systemd
+  controller enforcement was not tested.
+- Hashed control dependencies installed offline into a fresh venv;
+  `pip check` reported no broken requirements. This is not a vulnerability audit.
+- All 16 administrator Bash blocks passed syntax parsing; relative document
+  links resolved and whitespace/diff checks passed. Syntax parsing does not
+  execute production commands or establish their production applicability.
+
+No full application, native FFmpeg, live Redis, browser, mobile or performance
+suite was repeated for these release-tool/documentation changes. Redis binaries
+are absent in this workspace; RDB checker failure behavior was unit-tested,
+but real RDB loading remains an operator/VM validation step. No claim is made
+that the production FFmpeg package has been remediated, nginx changed, workers
+migrated or limits enforced. Current private configuration and approved media
+provenance must be supplied by the administrator before applying the prepared
+steps. Off-host actual-dataset restoration and explicit production approval
+remain open gates.

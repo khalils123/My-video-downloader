@@ -1,5 +1,7 @@
 # Secure off-host restoration procedure
 
+Operator entry point: [consolidated administrator runbook](ADMINISTRATOR-RUNBOOK.md).
+
 ## Boundary
 
 This is an operator runbook, not an executed restore or authorization to change

@@ -1,5 +1,7 @@
 # Deployment rehearsal and operator procedure
 
+Operator entry point: [consolidated administrator runbook](ADMINISTRATOR-RUNBOOK.md).
+
 ## Decision
 
 **NO-GO until the production prerequisites below are independently approved and
