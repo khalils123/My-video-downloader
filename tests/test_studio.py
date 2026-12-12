@@ -275,3 +275,29 @@ def test_upload_capacity_counts_old_active_projects(studio, monkeypatch):
     )
     assert response.status_code == 429
     assert "queue is full" in response.json["error"]
+
+
+def test_reviewed_srt_preserves_timing_and_invalidates_previews(studio):
+    from studio.media import captions_ass
+
+    p = project()
+    p["clips"][0].update(preview={"file": "preview.mp4"}, export={"file": "export.mp4"})
+    store.save(p)
+    route = f"/studio/api/projects/{p['id']}/transcript/import"
+    headers = signin(studio)
+    response = studio.post(route, headers=headers, json={
+        "srt": "1\r\n00:00:02,100 --> 00:00:03,250\r\nHost: Hello\r\nGuest: Good evening"
+    })
+    assert response.status_code == 200 and response.json["cues"] == 1
+    saved = store.get(p["id"])
+    assert saved["transcript_edited"]
+    assert "preview" not in saved["clips"][0] and "export" not in saved["clips"][0]
+    ass = captions_ass(saved["transcript"], saved["clips"][0], [(0, 10)], 720, 1280)
+    assert r"Host: Hello\NGuest: Good evening" in ass
+    assert "0:00:02.10,0:00:03.25" in ass
+    invalid = studio.post(route, headers=headers, json={
+        "srt": "00:00:01,000 --> 00:00:02,000\nOne\n\n"
+               "00:00:01,500 --> 00:00:03,500\nTwo"
+    })
+    assert invalid.status_code == 400
+    assert store.get(p["id"])["transcript"] == saved["transcript"]

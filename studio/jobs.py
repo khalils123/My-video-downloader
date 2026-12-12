@@ -155,22 +155,20 @@ def process(pid, action="analyze", selected=None, token=None):
                         project.update(status="ready", progress=100)
                         store.save(project)
                         return
-                    if not info.get("audio", True):
-                        raise ValueError("No audio track. Manual clipping is available.")
-                    # Local content/settings cache; uploaded duplicates reuse their project.
-                    transcript_path = folder / "transcript.json"
-                    transcript = None
-                    if transcript_path.exists():
-                        transcript = json.loads(transcript_path.read_text())
-                    if project.get("transcript") and project.get("transcript_edited"):
-                        transcript = project["transcript"]
-                    if not transcript or (
-                        not project.get("transcript_edited")
-                        and transcript.get("model") != budget["model"]
-                        or transcript.get("settings_version") != 1
-                    ):
-                        transcript = transcribe(source, budget)
-                        transcript_path.write_text(json.dumps(transcript), encoding="utf8")
+                    # A human transcript is authoritative across analysis retries and model changes.
+                    transcript = project.get("transcript") if project.get("transcript_edited") else None
+                    if not transcript:
+                        if not info.get("audio", True):
+                            raise ValueError("No audio track. Manual clipping is available.")
+                        transcript_path = folder / "transcript.json"
+                        if transcript_path.exists():
+                            transcript = json.loads(transcript_path.read_text())
+                        if not transcript or (
+                            transcript.get("model") != budget["model"]
+                            or transcript.get("settings_version") != 1
+                        ):
+                            transcript = transcribe(source, budget)
+                            transcript_path.write_text(json.dumps(transcript), encoding="utf8")
                     if not transcript["segments"]:
                         raise ValueError("No speech detected. Try a video with clearer audio.")
                     from .metadata import generate

@@ -85,6 +85,13 @@ try:
         page.wait_for_function('() => document.getElementById("message").textContent.includes("Changes saved")')
         page.get_by_role('button',name='Export selected clips',exact=True).click()
         page.wait_for_function('() => document.getElementById("message").textContent.includes("Render and review")')
+        page.get_by_text("Import reviewed SRT captions", exact=True).click()
+        page.get_by_label("Paste SRT captions").fill(
+            "1\n00:00:02,100 --> 00:00:03,250\nHost: First voice\nGuest: Second voice"
+        )
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="Import captions").click()
+        page.get_by_text("Reviewed captions imported. Render new previews.").wait_for()
         page.locator('#logout').click()
         page.wait_for_url('**/studio/login')
         assert page.request.get(base+'/studio/api/projects').status==401

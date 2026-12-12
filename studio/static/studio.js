@@ -112,6 +112,7 @@ function render() {
     "add-clip",
     "render-preview",
     "save-transcript",
+    "import-transcript",
   ])
     $(id).disabled = busy.includes(p.status);
   $("clip-form")
@@ -244,6 +245,14 @@ $("save-transcript").onclick = handle(async () => {
   });
   await openProject(active);
   message("Caption correction saved. Render new previews.");
+});
+$("import-transcript").onclick = handle(async () => {
+  if (current.transcript && !confirm("Replace this transcript and invalidate its previews?"))
+    return;
+  await api(`projects/${active}/transcript/import`, { srt: $("reviewed-srt").value });
+  $("reviewed-srt").value = "";
+  await openProject(active);
+  message("Reviewed captions imported. Render new previews.");
 });
 $("retry").onclick = handle(() => run("retry", []));
 $("delete-project").onclick = handle(async () => {

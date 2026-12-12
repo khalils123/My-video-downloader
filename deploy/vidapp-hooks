@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+: "${FASTVIDEOS_HOOK_CONFIG:?Set the path to the protected release-hooks JSON}"
+exec /opt/fastvideos/control/.venv/bin/python /opt/fastvideos/control/vidapp_release_hooks.py "$@"

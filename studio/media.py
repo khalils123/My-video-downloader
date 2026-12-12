@@ -259,6 +259,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events, elapsed = [], 0.0
     if clip.get("captions"):
         for a, b in intervals:
+            if transcript.get("engine") == "reviewed-srt":
+                for segment in transcript["segments"]:
+                    left = max(a, segment["start"] - clip["start"])
+                    right = min(b, segment["end"] - clip["start"])
+                    if right > left:
+                        text = r"\N".join(plain(line) for line in segment["text"].splitlines())
+                        events.append(
+                            f"Dialogue: 0,{ass_time(elapsed + left - a)},"
+                            f"{ass_time(elapsed + right - a)},Default,,0,0,0,,{text}"
+                        )
+                elapsed += b - a
+                continue
             words = []
             for segment in transcript["segments"]:
                 source_words = segment.get("words") or [

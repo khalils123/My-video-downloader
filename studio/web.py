@@ -402,6 +402,25 @@ def edit_transcript(pid):
     return jsonify(ok=True)
 
 
+@bp.post("/api/projects/<pid>/transcript/import")
+def import_transcript(pid):
+    from .timing import srt_segments
+
+    data = payload()
+    with editable(pid) as project:
+        if not project.get("info"):
+            abort(409, "Wait for media inspection before importing captions.")
+        try:
+            segments = srt_segments(data.get("srt"), project["info"]["duration"])
+        except ValueError as error:
+            abort(400, str(error))
+        project["transcript"] = dict(segments=segments, engine="reviewed-srt")
+        project["transcript_edited"] = True
+        invalidate(project)
+        store.save(project)
+    return jsonify(ok=True, cues=len(segments))
+
+
 @bp.post("/api/projects/<pid>/<action>")
 def action(pid, action):
     if action not in ("preview", "export", "retry", "analyze"):

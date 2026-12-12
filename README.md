@@ -11,7 +11,8 @@ the deployed Media Tools, SEO pages, mobile save behavior and watermark tools
 with the reviewed downloader and Podcast Studio. See the [integration notes](docs/INTEGRATION.md)
 for source provenance, API compatibility and remaining staging checks. See the [pre-production plan](docs/PREPRODUCTION.md)
 for staging evidence, release gates, backup and rollback. The [final audit](docs/FINAL-RELEASE-AUDIT.md)
-records the current release recommendation.
+records the current release recommendation. The [deployment rehearsal](docs/DEPLOYMENT-REHEARSAL.md)
+records restore and rollback evidence and the approved-window procedure.
 
 ## Studio workflow
 

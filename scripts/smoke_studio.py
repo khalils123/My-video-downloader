@@ -32,8 +32,13 @@ speech.write_text(('Why do great conversations matter? Here is what I learned ab
                    'The biggest mistake is waiting for perfect conditions. Start with one small idea and test it today. '
                    'When you listen carefully to your audience, you discover problems worth solving. '
                    'Every week choose a useful lesson and share it clearly. That is how you make consistent progress. ')*3)
+# Flite is needed only for fixture speech, not for any release media operation.
+speech_audio = folder / 'speech.wav'
+speech_ffmpeg = os.getenv('STUDIO_SMOKE_SPEECH_FFMPEG', 'ffmpeg')
+run([speech_ffmpeg, '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+     '-i', f'flite=textfile={speech}:voice=slt', str(speech_audio)])
 run(['ffmpeg','-y','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x183c42:size=640x360:rate=30',
-     '-f','lavfi','-i',f'flite=textfile={speech}:voice=slt','-shortest','-c:v','libx264','-preset','ultrafast',
+     '-i',str(speech_audio),'-shortest','-c:v','libx264','-preset','ultrafast',
      '-threads','2','-c:a','aac','-f','mp4',str(source)])
 store.save(dict(id=pid,hash='synthetic-smoke',name='Synthetic spoken podcast',status='queued',created=time.time(),clips=[],progress=0))
 def execute(action,ids=None):
