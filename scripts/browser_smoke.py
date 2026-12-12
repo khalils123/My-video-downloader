@@ -89,8 +89,32 @@ try:
         page.wait_for_url('**/studio/login')
         assert page.request.get(base+'/studio/api/projects').status==401
         assert not errors,errors
+        phone = browser.new_page(**pw.devices["iPhone 13"])
+        file_url = base + "/api/jobs/iphonefixture/file"
+        downloads = []
+        phone.on("download", lambda download: downloads.append(download))
+        phone.route("**/api/jobs", lambda route: route.fulfill(json={"jobs": [{
+            "id": "iphonefixture", "status": "done", "filename": "iphone.mp4",
+            "url": "https://example.test/fixture", "progress": 100,
+        }]}))
+        phone.route(file_url, lambda route: route.fulfill(
+            body=b"download fixture", headers={
+                "Content-Type": "video/mp4",
+                "Content-Disposition": 'attachment; filename="iphone.mp4"',
+            },
+        ))
+        phone.goto(base + "/")
+        save = phone.get_by_role("link", name="Save to iPhone")
+        save.wait_for()
+        assert not downloads
+        assert phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        with phone.expect_download() as downloaded:
+            save.click()
+        assert downloaded.value.suggested_filename == "iphone.mp4"
+        assert len(downloads) == 1
+        phone.close()
         browser.close()
-    print('PASS: login, dashboard, project, playable preview, edit invalidation, export guard, mobile overflow and logout; no page errors.')
+    print('PASS: login, dashboard, project, playable preview, edit invalidation, export guard, mobile overflow, iPhone manual save and logout; no page errors.')
 finally:
     server.shutdown()
     shutil.rmtree(fixture, ignore_errors=True)
