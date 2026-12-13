@@ -282,18 +282,22 @@ covering all inventoried mutable roots. Run all legacy features under these
 restrictions before rollout. Install Studio's supplied units separately.
 Unit account changes require restart; daemon-reload alone does not migrate a PID.
 
+Use the root-owned mode0700 `CHANGE_DIR` created in section5 for generated
+configuration; do not stage root-installed unit files at predictable shared `/tmp`
+paths. Confirm that directory is private before generating or installing files.
+
 Generate (do not install automatically) a budget from the host's effective CPU
 and RAM entitlement. Use the smaller of host and cgroup/hypervisor limits:
 
 ```bash
-python3 scripts/worker_budget.py --cpus 4 --ram-mib 8192 --format slice > /tmp/fastvideos-workers.slice
-systemd-analyze verify /tmp/fastvideos-workers.slice
+python3 scripts/worker_budget.py --cpus 4 --ram-mib 8192 --format slice > "$CHANGE_DIR/fastvideos-workers.slice"
+systemd-analyze verify "$CHANGE_DIR/fastvideos-workers.slice"
 ```
 
 Replace 4/8192 with the recorded entitlement. Expected for that host: aggregate
 150% CPU, MemoryHigh3072M, MemoryMax4096M, TasksMax256. Fewer than2CPUs/6GiB refuses
 the two-worker pilot: design a serialized schedule before proceeding. Under authorization, run
-`install -m 644 /tmp/fastvideos-workers.slice /etc/systemd/system/fastvideos-workers.slice`
+`install -m 644 "$CHANGE_DIR/fastvideos-workers.slice" /etc/systemd/system/fastvideos-workers.slice`
 and install `deploy/worker-budget.conf` as `40-budget.conf` in each worker
 `.service.d` directory (save prior files). Apply the
 rendered slice and `deploy/worker-budget.conf` to **both** processing units only;
@@ -410,3 +414,36 @@ jobs/files. Retain the candidate, previous release, all backups, private evidenc
 and failed canary results. Do not delete backups to free space during an incident.
 Final acceptance includes actual cgroup enforcement, sustained processing,
 operator alerts, public/private ingress behavior and no legacy regressions.
+
+
+## Review continuation — 2026-12-13
+
+Documentation-only review of feature commit `939effba205dbf71deded30df6ad4b85ef52a311`
+identified additional automation gaps. Keep these as release gates until the
+operator checks are recorded or tested automated guards are added:
+
+- The cutover CLI service list and hook JSON `units` are independently supplied.
+  Existing code does not enforce equality. Compare exact names and reject omissions,
+  extra services and duplicates before running the cutover. A hook can otherwise
+  validate a different service set from the one that gets restarted.
+- Root ownership checks cover selected control paths and their ancestors, not
+  every file inside both release trees. Inspect all application code, venv files,
+  control dependencies and resolved symlink targets for unprivileged write access,
+  including ACLs. A root-owned release directory alone does not establish immutable
+  contents. Resolve findings in the staged replica; do not blindly chown production.
+- The standalone `leave` hook removes the admission marker; it does not itself
+  verify that health/canary checks have passed. Restrict its use to the validated
+  orchestrated path or the explicitly checked manual incident procedure above.
+
+Next targeted tests should cover mismatched service sets, writable nested release
+files/symlink targets and failed smoke checks preserving admission closure. Do not
+repeat the unrelated application suites merely to refresh previous evidence.
+
+The Cloud workspace could not start for this continuation:
+`caas_session_limit_reached` (HTTP429 during container creation). No new shell,
+Redis, FFmpeg, systemd or application tests were executed. GitHub source review
+and this documentation update do not resolve those runtime validation gates.
+No production settings, backups, deployment, model or reasoning configuration
+were changed. The previously built recovery kit remains tied to commit
+`939effb`; use this updated runbook alongside it until a new kit is built and
+verified in a working workspace.
