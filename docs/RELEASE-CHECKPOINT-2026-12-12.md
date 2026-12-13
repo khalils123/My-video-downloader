@@ -218,3 +218,28 @@ and writer-drain mechanism, model/cache locations and new-account access checks.
 Prepared account/home/cookie changes are described in the administrator runbook;
 no permission changes, restarts, deployment or additional production tests were
 performed by the assistant.
+
+## Account preparation verified and maintenance authorized
+
+Administrator screenshots confirm ACL tools installed; `vidapp` created with
+UID999/GID987; `/var/lib/vidapp-private` and `/var/cache/vidapp` owned by that
+account with0700 permissions. A command executed as UID999 passed access checks
+for `/opt/vidapp`, `app.py`, `worker.py` and the existing Gunicorn executable.
+Package-manager output listed deferred restarts; none is instructed as part of
+this account migration. These are screenshot-supported results, not independent
+SSH verification by this assistant.
+
+The user subsequently explicitly approved the account migration maintenance
+window. This authorization does not deploy new application code or merge branches.
+No migration restart or data-ownership change has yet been reported as executed.
+
+A new `scripts/account_migration_ready.py` captures private original unit
+definitions into a new0700 directory and checks live RQ worker PID/queue matching,
+queue/registry counts and possible scheduled publishers. It uses the existing
+production venv; does not import the application, execute jobs, clear queues or
+restart services. RQ's Worker.all() was avoided because it can remove stale
+registrations; the tool reads worker hashes without changing them. Only its
+sanitized summary should be shared; saved unit definitions may contain secrets.
+Five targeted tests passed, including wrong/missing worker refusal and read-only
+registry behavior. These are mocked Redis tests; actual VPS queue validation is
+pending the administrator's execution. Previous completed checks were not rerun.

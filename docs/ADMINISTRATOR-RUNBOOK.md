@@ -761,3 +761,34 @@ Confirm ancestor CPU/RAM limits and observed worker peak use first. The existing
 pilot for that host, not validated production sizing. Account migration and
 resource limits may be separate approved steps to make regressions easier to
 identify. No completed Nginx or media-path checks need repetition for this review.
+
+### Authorized window: final queue and publisher readiness snapshot
+
+Preparation is administrator-confirmed: UID999/GID987, private home/cache0700,
+ACL tools and baseline application-path access. The user has authorized account
+migration maintenance; no additional permission is needed for the agreed scope.
+New application code deployment remains excluded.
+
+Before stopping web admission, run the reviewed pinned
+`scripts/account_migration_ready.py` using `/opt/vidapp/venv/bin/python3 -B` as
+root. This creates a NEW private rollback-evidence directory, saves original
+unit definitions there, and prints only a summary. It does not alter running
+configuration or services. Do not share the saved unit definitions. The tool
+refuses a different queue/Redis configuration, mismatched worker PIDs, or
+unexpected baseline service identities; investigate its STOP result before
+continuing. No application import or job deserialization is performed.
+
+Review detected cron publishers and timer units before choosing the pause/drain
+sequence. A live zero queue count is only a snapshot while admission is open.
+After closing admission and pausing reviewed publishers, drain again before any
+ownership change. A nonzero scheduled/deferred registry needs a quarantine plan;
+do not delete its entries. Capture final ACL rollback metadata only after writers
+are stopped, including files created since the initial inventory.
+
+This tool is a readiness/evidence step, not a one-command migration. Existing
+section9 preserves the migration and rollback steps, but its private-home/cache
+creation guards must account for the already-created, verified empty directories:
+validate ownership/mode and use them without recreating or recursively chowning
+existing paths. Cookie copy/environment drop-ins are still pending. Worker resource
+limits should be applied and validated separately from the identity change so a
+failure has a clear rollback scope.
