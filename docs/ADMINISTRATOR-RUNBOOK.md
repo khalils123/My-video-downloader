@@ -686,3 +686,78 @@ Verify previous private health/processing and obtain operator acceptance before
 reopening an old root-worker configuration. Keep every backup and the migration
 evidence. Actual minimal downtime and production success cannot be claimed until
 this sequence has been rehearsed with the real inventory and authorized on the VPS.
+
+### Current-inventory adjustment: private HOME, cookies and caches
+
+The administrator's screenshots now establish root identities for all three
+current services, the existing venv entry points, root-owned code/data and the
+shared root:root0644 cookie file. Keep the venv and application code unchanged.
+Do not move secrets into the download directory. Plan a separate private service
+home `/var/lib/vidapp-private` and model cache `/var/cache/vidapp` so public media
+routing/cleanup cannot accidentally touch credentials. Add these paths to the
+private backup inventory; model weights can be treated as reproducible only if
+provenance and redownload availability have been recorded.
+
+The following is **prepared only**, to insert into section9C AFTER authorization,
+admission closure, successful drain and all three services stopped. Confirm these
+paths and new drop-in/env filenames are unused before this stage. If paths already
+exist, review them instead of overwriting. The `vidapp` account must already exist:
+
+```bash
+test ! -e /var/lib/vidapp-private && test ! -L /var/lib/vidapp-private || exit 1
+test ! -e /var/cache/vidapp && test ! -L /var/cache/vidapp || exit 1
+test ! -e /etc/vidapp-account-migration.env && test ! -L /etc/vidapp-account-migration.env || exit 1
+test -f /opt/vidapp/cookies.txt && test ! -L /opt/vidapp/cookies.txt || exit 1
+for unit in "${UNITS[@]}"; do
+  target="/etc/systemd/system/$unit.d/70-fastvideos-private-paths.conf"
+  test ! -e "$target" && test ! -L "$target" || exit 1
+done
+install -d -o vidapp -g vidapp -m 700 /var/lib/vidapp-private /var/cache/vidapp
+install -o vidapp -g vidapp -m 600 /opt/vidapp/cookies.txt /var/lib/vidapp-private/cookies.txt
+chmod 600 /opt/vidapp/cookies.txt
+printf '%s\n' 'HOME=/var/lib/vidapp-private' 'XDG_CACHE_HOME=/var/cache/vidapp' 'HF_HOME=/var/cache/vidapp/huggingface' 'TORCH_HOME=/var/cache/vidapp/torch' 'YTDLP_COOKIES_FILE=/var/lib/vidapp-private/cookies.txt' > "$MIGRATION/private-paths.env"
+install -o root -g root -m 600 "$MIGRATION/private-paths.env" /etc/vidapp-account-migration.env
+printf '%s\n' '[Service]' 'EnvironmentFile=/etc/vidapp-account-migration.env' > "$MIGRATION/private-paths.conf"
+for unit in "${UNITS[@]}"; do
+  install -d -o root -g root -m 755 "/etc/systemd/system/$unit.d"
+  install -o root -g root -m 644 "$MIGRATION/private-paths.conf" \
+    "/etc/systemd/system/$unit.d/70-fastvideos-private-paths.conf"
+done
+```
+
+The later EnvironmentFile supplies only these paths; it must appear after existing
+EnvironmentFiles in the merged unit. Existing PATH/media selection stays intact.
+Check for any still-later override before restarting. yt-dlp can save its cookie
+jar, so a root-owned read-only640 working cookie file is insufficient for some
+flows. The working copy and parent are private and writable by the service;
+the original remains root-owned0600 for rollback, never publicly readable.
+Do not log cookie values. Single shared service identity does not itself provide
+per-user job isolation or prevent concurrent cookie-jar writes; preserve existing
+behavior and review concurrency separately if the downloader rewrites the jar.
+
+Before this window, identify required caches and prepare only reviewed model
+weights in the new cache layout. Do not copy all of `/root`, `.cache` or Hugging
+Face login/token state. Preserve cache symlink relationships within the new tree;
+verify required models load as `vidapp` without network downloads during the
+window. If models cannot be staged, keep this migration blocked or explicitly
+accept affected-feature unavailability; do not silently break transcription.
+Inspect hard-coded cache paths in live tools privately because environment
+variables cannot override every library. Download/cache work belongs outside the
+short stopped-service phase; adapt the directory creation above to a reviewed
+pre-staged, protected tree rather than overwriting an existing one.
+
+For rollback, extend section9D: with services stopped, remove only the three
+new `70-fastvideos-private-paths.conf` drop-ins that were recorded as absent,
+and the new `/etc/vidapp-account-migration.env`; then daemon-reload and restart
+the previous identities/environment. Keep new private data/cache directories
+and the updated working cookie copy for diagnosis. Keep the original cookie
+root:root0600: old root services can still read/write it. If cookie state changed
+in canary processing, privately review whether to carry that state back; never
+print it or blindly overwrite the original. Existing backups remain untouched.
+
+Do not apply a worker budget merely because the host reports4CPUs/~7.76GiB.
+Confirm ancestor CPU/RAM limits and observed worker peak use first. The existing
+150% aggregate CPU /3GiB MemoryHigh /4GiB MemoryMax template is only a candidate
+pilot for that host, not validated production sizing. Account migration and
+resource limits may be separate approved steps to make regressions easier to
+identify. No completed Nginx or media-path checks need repetition for this review.

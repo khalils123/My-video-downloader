@@ -185,3 +185,36 @@ migrated or limits enforced. Current private configuration and approved media
 provenance must be supplied by the administrator before applying the prepared
 steps. Off-host actual-dataset restoration and explicit production approval
 remain open gates.
+
+## Administrator inventory screenshots — 2026-12-13
+
+The supplied screenshots confirm root real/effective identities for the web and
+both legacy workers. Web uses `/opt/vidapp/venv/bin/gunicorn`; workers use
+`/opt/vidapp/venv/bin/python3`. Web DOWNLOAD_DIR is `/var/lib/vidcapture`;
+all reported services use `/opt/vidapp/cookies.txt`, currently root:root0644.
+Worker HOME is `/root`. The target account does not yet exist; ACL tools are
+missing. Available CPU affinity is4; reported RAM is8,131,772KiB (~7.76GiB).
+Worker unit-level memory/CPU quotas are infinite; ancestor limits are not known.
+The process cgroup records use unified `0::` syntax, but the collector could not
+read root cgroup limit files; do not infer that controllers are absent/unlimited.
+
+Inspected `/opt/vidapp` contains31,268 entries (four symlinks), all scanned
+nonlink entries root-owned with no group/other write bits; `/var/lib/vidcapture`
+contains six root-owned entries. Scans reported no errors/truncation. These
+aggregate counts do not prove every file is readable by a new service account.
+The cookie permission result warrants a private writable working copy for the
+service and restricting the retained root copy; no such change has been applied.
+
+Visible installed distributions include Flask3.1.3, Gunicorn26.0.0, RQ2.10.0,
+redis-py8.0.1, yt-dlp2026.7.4, requests2.34.2, NumPy2.4.6, OpenCV-headless5.0.0.93
+and Torch2.12.1. Preserve this environment during account migration. Several
+versions differ from the repository's application dependency ranges; treat
+future reconciliation as a separate compatibility review, not an automatic
+upgrade/downgrade during account migration. Absence from the selected metadata
+list does not prove an optional dependency is uninstalled.
+
+Remaining prerequisites: controller mount/ancestor limits, existing admission
+and writer-drain mechanism, model/cache locations and new-account access checks.
+Prepared account/home/cookie changes are described in the administrator runbook;
+no permission changes, restarts, deployment or additional production tests were
+performed by the assistant.
