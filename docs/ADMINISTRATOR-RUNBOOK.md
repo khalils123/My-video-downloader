@@ -447,3 +447,242 @@ No production settings, backups, deployment, model or reasoning configuration
 were changed. The previously built recovery kit remains tied to commit
 `939effb`; use this updated runbook alongside it until a new kit is built and
 verified in a working workspace.
+
+## 9. Current fleet account migration — 2026-12-13
+
+**Use this section for the current account/resource change.** Sections4/5 are
+already administrator-confirmed for Nginx cleanup and executable-path selection;
+do not repeat them. This section does not deploy Studio or convert the flat live
+layout. The likely current fleet is `vidapp.service`, `vidapp-worker@1.service`,
+`vidapp-worker@2.service`; confirm the actual names from inventory. Do not substitute
+`studio-worker@1.service` for an existing worker. No commands below have been run
+against production by the assistant.
+
+### A. Read-only discovery (no restarts, ownership or limits changes)
+
+The Cloud checkout cannot inspect your VPS. Obtain `scripts/migration_inventory.py`
+from the reviewed feature commit using an authenticated checkout or a verified
+file transfer. Do not download an unpinned moving branch and execute it as root.
+From the root terminal, set `INVENTORY_SCRIPT` to that verified file's absolute path:
+
+```bash
+set -euo pipefail
+umask 077
+read -r -p 'Absolute path of verified migration_inventory.py: ' INVENTORY_SCRIPT
+test -f "$INVENTORY_SCRIPT" && test ! -L "$INVENTORY_SCRIPT" || exit 1
+MIGRATION=$(mktemp -d /root/fastvideos-account-migration.XXXXXXXX)
+chmod 700 "$MIGRATION"
+python3 "$INVENTORY_SCRIPT" \
+  --unit vidapp.service --unit vidapp-worker@1.service --unit vidapp-worker@2.service \
+  --path /opt/vidapp --path /var/lib/vidcapture > "$MIGRATION/inventory.json"
+cat "$MIGRATION/inventory.json"
+printf 'Keep this private change directory: %s\n' "$MIGRATION"
+```
+
+Expected: JSON with service UID/GID, unit/drop-in paths, current sandbox and
+resource settings, active process UID/GID, allowlisted runtime path settings,
+package versions and bounded filesystem ownership counts. No raw argv,
+passwords, environment file contents or customer filenames are emitted. Inspect
+path metadata before sharing. Errors/truncated scans and missing dependencies
+are unresolved evidence, not successful checks. No Nginx/FFmpeg checks run here.
+If data/model roots differ, inspect those additional explicit paths in a focused
+follow-up; do not rescan unchanged trees. Privately review actual EnvironmentFiles,
+cron/timers and local job publishers, without sending their contents to chat.
+
+**Stop before B until this evidence is reviewed.** In particular, confirm:
+
+- Existing account `vidapp` is dedicated, nonroot and has an appropriate group;
+  if absent, account creation is an authorized maintenance step, not discovery.
+- All three services' actual unit names, interpreter path, working directory,
+  group memberships, read/write paths, DynamicUser/chroot and sandbox settings.
+- Complete mutable roots including SQLite parent directories/WAL, downloads,
+  Media Tools, temporary files and model caches. Identify paths under `/root`;
+  relocate only reviewed caches/credentials under separate approval, never make
+  `/root` traversable by the service account.
+- Required Python distributions are present; package metadata inspection is not
+  an import/ABI test. No application import occurs during inventory.
+- Actual CPU/RAM entitlement, ancestor cgroup limits, worker peaks, free disk,
+  and available `getfacl`, `setfacl`, `runuser`, `systemd-analyze`. ACLs and symlink
+  targets need private review beyond the summary. Do not silently install packages.
+
+### B. Stage changes without restarting (after explicit maintenance authorization)
+
+Run in root Bash with `set -euo pipefail`. Resume the recorded private `MIGRATION`
+directory; never create over old evidence. Set `REVIEWED_CHECKOUT` to the approved
+isolated tooling checkout, **not** `/opt/vidapp`. Set CPU/RAM values from A; the
+following inputs have no guessed defaults:
+
+```bash
+read -r -p 'Reviewed tooling checkout: ' REVIEWED_CHECKOUT
+read -r -p 'Effective CPU count for this VPS: ' EFFECTIVE_CPUS
+read -r -p 'Effective RAM in MiB for this VPS: ' EFFECTIVE_RAM_MIB
+python3 "$REVIEWED_CHECKOUT/scripts/worker_budget.py" \
+  --cpus "$EFFECTIVE_CPUS" --ram-mib "$EFFECTIVE_RAM_MIB" --format slice \
+  > "$MIGRATION/fastvideos-workers.slice"
+systemd-analyze verify "$MIGRATION/fastvideos-workers.slice"
+getent passwd vidapp || useradd --system --user-group --home-dir /var/lib/vidcapture --no-create-home --shell /usr/sbin/nologin vidapp
+id vidapp
+```
+
+Do not reuse an unrelated existing identity. Resolve small-host refusal by
+planning serialized processing, not bypassing the minimum budget. The shared
+slice limits both existing workers together; web/nginx/Redis stay outside it.
+This is a conservative pilot, not a measured optimal limit. No model change or
+new dependency is required for the account migration.
+
+Once A confirms the three names, preserve the original unit definitions/settings
+privately (these files can contain credentials). Confirm neither new drop-in name
+nor the slice already exists, including broken symlinks; otherwise reconcile the
+existing configuration rather than overwrite it:
+
+```bash
+UNITS=(vidapp.service vidapp-worker@1.service vidapp-worker@2.service)
+WORKERS=(vidapp-worker@1.service vidapp-worker@2.service)
+for unit in "${UNITS[@]}"; do
+  systemctl cat "$unit" > "$MIGRATION/$unit.before.txt"
+  systemctl show "$unit" -p ActiveState -p UnitFileState > "$MIGRATION/$unit.state.txt"
+  target="/etc/systemd/system/$unit.d/60-fastvideos-account-migration.conf"
+  test ! -e "$target" && test ! -L "$target" || exit 1
+done
+for unit in "${WORKERS[@]}"; do
+  target="/etc/systemd/system/$unit.d/60-fastvideos-worker-limits.conf"
+  test ! -e "$target" && test ! -L "$target" || exit 1
+done
+test ! -e /etc/systemd/system/fastvideos-workers.slice && test ! -L /etc/systemd/system/fastvideos-workers.slice || exit 1
+```
+
+Before installing anything, prove `vidapp` can traverse/read the confirmed code
+and interpreter paths, and read any required cookies/token files. Use `runuser -u
+vidapp -- test -r FILE` / `test -x DIRECTORY_OR_EXECUTABLE` for each inventoried
+path. These new-user permission checks do not repeat FFmpeg path verification.
+Do not recursively change code ownership or grant every archived secret to the
+account. If access fails, prepare narrowly scoped permissions from A first.
+For ABI/import smoke use the **confirmed** `PYTHON_BIN` with `-B` and import only
+installed third-party packages; never import `app` during staging because it can
+start publishers or modify data. Capture failures privately.
+
+### C. Drain, migrate and restart with the shortest practical interruption
+
+A working admission gate must already be established and tested. Nginx duplicate
+cleanup alone does **not** establish that the maintenance snippet is installed.
+Use the site's approved gate and stop all local publishers/cleanup timers, then
+let both workers finish. Record their prior active/enabled states. Do not use
+`hooks enter` unless its actual config and ingress integration were verified.
+If no admission gate exists, prepare one under separate authorization; do not
+start ownership changes while new jobs can arrive. No exact gate command can be
+selected from the evidence provided so far.
+
+After verified queue idle, stop only the confirmed fleet; do not restart Redis
+or Nginx. Drain time depends on outstanding jobs. Code/dependency installation
+and model downloads must be completed before this short stopped-service phase.
+
+```bash
+systemctl stop "${UNITS[@]}"
+for unit in "${UNITS[@]}"; do
+  test "$(systemctl show "$unit" -p ActiveState --value)" = inactive || exit 1
+  test "$(systemctl show "$unit" -p MainPID --value)" = 0 || exit 1
+done
+```
+
+Confirm no child process or independent publisher still writes these roots.
+Only when A confirms the default data root covers all mutable files, use this
+array; otherwise replace it with the explicit reviewed non-overlapping roots.
+Reject symlink roots, `/`, `/etc`, `/opt` and `/root`; inspect additional mounts.
+Save metadata before changing ownership; the earlier backups are not overwritten:
+
+```bash
+DATA_ROOTS=(/var/lib/vidcapture)
+index=0
+for data in "${DATA_ROOTS[@]}"; do
+  test -d "$data" && test ! -L "$data" || exit 1
+  case "$data" in /|/etc|/opt|/root) exit 1;; esac
+  record="$MIGRATION/data-$index.acl"
+  test ! -e "$record" && test ! -L "$record" || exit 1
+  find "$data" -xdev \( -type d -o -type f \) -exec getfacl -p -- {} + > "$record"
+  find "$data" -xdev -type d -exec chown vidapp:vidapp -- {} +
+  find "$data" -xdev -type f -exec chown vidapp:vidapp -- {} +
+  index=$((index + 1))
+done
+for unit in "${UNITS[@]}"; do
+  install -d -o root -g root -m 755 "/etc/systemd/system/$unit.d"
+  install -o root -g root -m 644 "$REVIEWED_CHECKOUT/deploy/vidapp-account.conf" \
+    "/etc/systemd/system/$unit.d/60-fastvideos-account-migration.conf"
+done
+install -o root -g root -m 644 "$MIGRATION/fastvideos-workers.slice" /etc/systemd/system/fastvideos-workers.slice
+for unit in "${WORKERS[@]}"; do
+  install -o root -g root -m 644 "$REVIEWED_CHECKOUT/deploy/worker-budget.conf" \
+    "/etc/systemd/system/$unit.d/60-fastvideos-worker-limits.conf"
+done
+systemctl daemon-reload
+systemd-analyze verify "${UNITS[@]}"
+systemctl start "${UNITS[@]}"
+```
+
+The account drop-in changes only User/Group/UMask. It deliberately preserves
+ExecStart, WorkingDirectory, existing PATH and sandbox settings. New PrivateTmp
+or filesystem hardening is deferred to a separate compatibility change because
+legacy tools may share temporary paths between web and workers. Stop at any
+failure and use D; do not reopen admission as a workaround.
+
+### D. Validate the changed identity/limits, or roll back
+
+These checks validate NEW operating conditions after migration; the already
+completed Nginx cleanup and media-path discovery need not be repeated.
+
+```bash
+for unit in "${UNITS[@]}"; do
+  systemctl is-active --quiet "$unit"
+  test "$(systemctl show "$unit" -p User --value)" = vidapp
+  pid=$(systemctl show "$unit" -p MainPID --value)
+  test "$pid" -gt 0
+  awk -v uid="$(id -u vidapp)" -v gid="$(id -g vidapp)" '
+    /^Uid:/ {seen_uid=1; for(i=2;i<=5;i++) if($i!=uid) bad=1}
+    /^Gid:/ {seen_gid=1; for(i=2;i<=5;i++) if($i!=gid) bad=1}
+    END {exit (bad || !seen_uid || !seen_gid)}' "/proc/$pid/status"
+done
+test "$(systemctl show vidapp.service -p Slice --value)" != fastvideos-workers.slice
+systemctl show fastvideos-workers.slice -p CPUQuotaPerSecUSec -p MemoryHigh -p MemoryMax -p TasksMax -p ControlGroup
+for unit in "${WORKERS[@]}"; do
+  test "$(systemctl show "$unit" -p Slice --value)" = fastvideos-workers.slice
+done
+```
+
+Verify real/effective process IDs match `id vidapp`, not just unit properties.
+Inspect `cpu.max`, `memory.high`, `memory.max`, `pids.max` at the reported slice
+cgroup and inherited ancestors. Verify web is not assigned to this slice. Then
+run private health plus one permitted upload/process/download per worker queue,
+SQLite writes and model/cache access as applicable; check permission errors,
+OOM events, job failures and restarts. Reopen admission only after passing; resume
+only the recorded publishers/timers. Do not rerun unrelated Google/Nginx checks.
+
+If migration fails, keep admission closed and stop the affected fleet. Under the
+approved rollback plan remove **only the new files whose absence was recorded in
+B**, restore original data metadata, and restart the unchanged code/units:
+
+```bash
+systemctl stop "${UNITS[@]}"
+for unit in "${UNITS[@]}"; do
+  rm -- "/etc/systemd/system/$unit.d/60-fastvideos-account-migration.conf"
+done
+for unit in "${WORKERS[@]}"; do
+  rm -- "/etc/systemd/system/$unit.d/60-fastvideos-worker-limits.conf"
+done
+rm -- /etc/systemd/system/fastvideos-workers.slice
+for record in "$MIGRATION"/data-*.acl; do
+  test -f "$record" || exit 1
+  setfacl --restore="$record"
+done
+systemctl daemon-reload
+systemctl start "${UNITS[@]}"
+```
+
+If installation was partial, remove only the subset actually installed; a missing
+file stops this fail-fast example and needs operator reconciliation. ACL restore
+covers files captured before migration; inventory any newly created canary files
+and correct their ownership individually. Do not recursively force everything to
+root. Stop/reconcile any still-running descendants before metadata restoration.
+No data/Redis restore, package rollback, code switch or account deletion is needed.
+Verify previous private health/processing and obtain operator acceptance before
+reopening an old root-worker configuration. Keep every backup and the migration
+evidence. Actual minimal downtime and production success cannot be claimed until
+this sequence has been rehearsed with the real inventory and authorized on the VPS.

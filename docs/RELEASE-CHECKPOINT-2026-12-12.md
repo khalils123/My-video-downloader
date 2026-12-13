@@ -1,5 +1,42 @@
 # Release checkpoint — 2026-12-12
 
+## Latest administrator evidence — 2026-12-13
+
+The root administrator confirms that Nginx duplicate configuration cleanup is
+complete: syntax validation passed without duplicate warnings, graceful reload
+succeeded, and production health, database, Redis, disk, Media Tools and Google
+Search Console verification passed. The supplied terminal screenshot supports
+the reload/active, healthy JSON, tools HTTP200 and Google verification results.
+All three production services also passed FFmpeg and ffprobe executable-path
+verification, according to the administrator. These are administrator-confirmed
+production results, not checks rerun by this assistant.
+
+Close the duplicate-vhost cleanup and executable-path selection checks. Do not
+repeat them without a relevant configuration change. Path selection alone does
+not establish maintained-version/advisory coverage; keep that separate security
+evidence item open unless the approved build provenance has been recorded.
+
+The remaining account/resource migration concerns the EXISTING fleet: web plus
+two legacy workers, subject to confirmation from the read-only service inventory.
+It does not install Studio, switch releases, alter ingress or deploy application
+code. The account template now changes only User/Group/UMask, preserving current
+sandbox, command and PATH settings to reduce compatibility risk.
+
+Live unit files, current data permissions, effective quotas and package metadata
+are not accessible in this Cloud checkout. The new read-only
+`scripts/migration_inventory.py` collects allowlisted service metadata and bounded
+permission summaries without printing command arguments, environment secrets or
+user filenames. Its results are required before site-specific migration commands
+can be approved. See section9 of the consolidated administrator runbook for the
+inventory, gated migration, validation and rollback sequence.
+
+New preparation validation: six inventory tests passed (environment/argv
+redaction, bounded no-symlink-following inspection, invalid-unit rejection and
+explicit missing paths); Python compilation and all23 runbook Bash blocks
+passed syntax checks. No production inventory or migration has been executed
+by the assistant. Completed administrator checks were not repeated.
+
+
 Operator entry point: [consolidated administrator runbook](ADMINISTRATOR-RUNBOOK.md).
 
 ## Decision and scope
