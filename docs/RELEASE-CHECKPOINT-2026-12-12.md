@@ -1,5 +1,47 @@
 # Release checkpoint — 2026-12-12
 
+## Account migration completed — 2026-12-14
+
+**Administrator-executed result: ACCOUNT_MIGRATION_VERIFIED; exit status0.**
+The supplied terminal screenshot shows the pinned migration bundle checksums
+passing, baseline-processing check, web admission closure, service restart and
+validation, followed by cleanup_schedule=restored, resource_limits=unchanged and
+code_deployment=false.
+
+Under the reviewed helper's execution path, this success result follows checks
+of all three services' real/effective UID/GID (999/987), expected private runtime
+paths, health and a real Media Tools upload/compress/status/download canary.
+These are results of the administrator's VPS execution, evidenced by its output;
+the assistant did not independently SSH into production. The account migration
+gate is complete. Do not rerun the migration or its already completed checks.
+
+The existing web and two legacy workers now use the dedicated account; code,
+venv and dependency versions were preserved. Writable data ownership, private
+working cookies/HOME/cache paths and service drop-ins were migrated. The retained
+root cookie copy was restricted to0600. The cleanup schedule was restored by the
+guarded helper. Private ACL/unit snapshots, transaction state and a guarded
+rollback command remain in the operator's recorded evidence directory. Keep
+those files and all earlier backups private and retained.
+
+The helper's reported service runtime was7.852seconds. This is NOT a measured
+website outage or processing-speed benchmark. Its reported104.6M memory peak
+belongs to the migration helper unit, not the production workers; it must not
+be used to size worker memory limits.
+
+This result supersedes earlier pending-account-migration statements below,
+which are retained as history. It does not authorize additional production
+changes, deploy the Podcast Studio branch, or resolve the remaining release gates.
+
+**Next preparation:** inspect the worker slice/ancestor controller constraints and
+representative worker peak demand, then finalize a reversible resource-limit
+pilot with the web/Redis/nginx services outside that worker budget. Resource limits
+were deliberately left unchanged; applying them needs a separately approved
+concrete change. Off-host actual-dataset restoration, maintained FFmpeg advisory/
+provenance evidence, remaining release-tool automation gaps, CI and device gates
+retain their prior status. No new local test suite was run for this evidence-only
+checkpoint update. Model/reasoning settings and existing backups remain unchanged.
+
+
 ## Latest administrator evidence — 2026-12-13
 
 The root administrator confirms that Nginx duplicate configuration cleanup is
