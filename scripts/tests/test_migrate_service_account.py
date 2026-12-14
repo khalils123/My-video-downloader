@@ -141,3 +141,11 @@ class MigrationTests(unittest.TestCase):
             migration.manual_rollback(state)
         self.command.assert_not_called()
         self.restore_cron.assert_not_called()
+
+    def test_canary_uses_existing_site_or_media_auth_without_changing_it(self):
+        settings = migration.canary_settings({'SITE_USER': ' operator ', 'SITE_PASSWORD': ' fixture ',
+                                              'MEDIA_TOOLS_PASSWORD': 'other'}, self.home / 'fixture.mp4')
+        self.assertEqual(settings['canary_auth'], ['operator', 'fixture'])
+        settings = migration.canary_settings({'MEDIA_TOOLS_REQUIRE_AUTH': '1', 'MEDIA_TOOLS_PASSWORD': 'fixture'}, self.home / 'fixture.mp4')
+        self.assertEqual(settings['canary_auth'], ['media', 'fixture'])
+        self.assertNotIn('canary_auth', migration.canary_settings({}, self.home / 'fixture.mp4'))

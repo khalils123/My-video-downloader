@@ -878,7 +878,7 @@ The printed `--rollback` command can also perform guarded recovery after the
 operation; it pauses the cleanup schedule again if needed. Do not use it to undo
 later unrelated service changes without reviewing those changes first.
 
-Ten focused migration tests passed using isolated files and mocked systemd/RQ/
+Eleven focused migration tests passed using isolated files and mocked systemd/RQ/
 HTTP boundaries: successful configuration/private-copy handling, drain-abort
 without chown, canary failure rollback, failed-rollback web closure, cron-conflict
 handling, path/config refusal and bounded startup-health retries. These are not

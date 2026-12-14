@@ -167,8 +167,11 @@ def original_web_environment():
 
 def canary_settings(env, fixture):
     settings = {'canary_origin': 'http://127.0.0.1:8000', 'canary_fixture': str(fixture)}
-    if env.get('SITE_USER') and env.get('SITE_PASSWORD'):
-        settings['canary_auth'] = [env['SITE_USER'], env['SITE_PASSWORD']]
+    site_user, site_password = env.get('SITE_USER', '').strip(), env.get('SITE_PASSWORD', '').strip()
+    if site_user and site_password:
+        settings['canary_auth'] = [site_user, site_password]
+    elif env.get('MEDIA_TOOLS_REQUIRE_AUTH') == '1' and env.get('MEDIA_TOOLS_PASSWORD'):
+        settings['canary_auth'] = ['media', env['MEDIA_TOOLS_PASSWORD']]
     return settings
 
 
