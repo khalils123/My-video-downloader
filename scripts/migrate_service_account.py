@@ -290,6 +290,14 @@ def switch_account(state, record, user, settings):
               note='Services passed validation. Reconcile cron privately; do not overwrite newer edits.')
 
 
+def validated_switch(state, record, user, settings):
+    # Prove this exact authenticated API probe works before risking downtime.
+    event('CHECKING_BASELINE_PROCESSING', private_evidence_directory=str(state))
+    wait_for_health(settings)
+    media_canary(settings)
+    switch_account(state, record, user, settings)
+
+
 def apply():
     user = pwd.getpwnam('vidapp')
     if user.pw_uid != 999 or user.pw_gid != 987 or user.pw_dir != str(HOME):
@@ -336,7 +344,7 @@ def apply():
     record['fixture'] = str(fixture)
     save(state, record)
     event('PREPARATION_COMPLETE', private_evidence_directory=str(state), rollback_command=f'{os.sys.executable} -B {Path(__file__).resolve()} --rollback {state}')
-    switch_account(state, record, user, settings)
+    validated_switch(state, record, user, settings)
 
 
 def manual_rollback(state):

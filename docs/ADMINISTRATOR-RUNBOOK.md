@@ -843,7 +843,10 @@ rerun an interrupted/failed attempt blindly; inspect its saved transaction first
 The tool checks the expected account, private directories, unchanged data layout,
 root baseline identities, control-group service stopping, queue configuration and
 paused cleanup state before changing live services. It generates a tiny synthetic
-video as `vidapp` before the interruption. It saves current unit definitions in a
+video as `vidapp` and checks this exact authenticated API probe against the
+unchanged baseline before the interruption. A baseline probe failure does not
+stop services or change ownership; it prevents a false canary failure from
+causing unnecessary downtime during the switch. It saves current unit definitions in a
 fresh private `/root/fastvideos-account-switch.*` directory and prints that path
 and an explicit guarded rollback command. Do not share the saved definitions.
 
@@ -878,7 +881,7 @@ The printed `--rollback` command can also perform guarded recovery after the
 operation; it pauses the cleanup schedule again if needed. Do not use it to undo
 later unrelated service changes without reviewing those changes first.
 
-Eleven focused migration tests passed using isolated files and mocked systemd/RQ/
+Twelve focused migration tests passed using isolated files and mocked systemd/RQ/
 HTTP boundaries: successful configuration/private-copy handling, drain-abort
 without chown, canary failure rollback, failed-rollback web closure, cron-conflict
 handling, path/config refusal and bounded startup-health retries. These are not

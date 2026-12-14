@@ -149,3 +149,12 @@ class MigrationTests(unittest.TestCase):
         settings = migration.canary_settings({'MEDIA_TOOLS_REQUIRE_AUTH': '1', 'MEDIA_TOOLS_PASSWORD': 'fixture'}, self.home / 'fixture.mp4')
         self.assertEqual(settings['canary_auth'], ['media', 'fixture'])
         self.assertNotIn('canary_auth', migration.canary_settings({}, self.home / 'fixture.mp4'))
+
+    def test_baseline_probe_failure_never_starts_switch(self):
+        self.canary.side_effect = RuntimeError('baseline API mismatch')
+        with patch.object(migration, 'switch_account') as switch:
+            with self.assertRaises(RuntimeError):
+                migration.validated_switch(self.state, self.record, self.user, {})
+            switch.assert_not_called()
+        self.command.assert_not_called()
+        self.chown.assert_not_called()
