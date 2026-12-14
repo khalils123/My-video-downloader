@@ -253,3 +253,15 @@ The tested scoped cron pause/restore helper is ready for administrator execution
 within the existing migration authorization. Actual pause, web admission closure,
 final drain, ACL capture and account migration remain pending; no zero-job
 snapshot is being presented as a completed maintenance drain.
+
+## Scoped cleanup pause confirmed; account switch prepared
+
+The administrator's screenshot reports CLEANUP_SCHEDULE_PAUSED with no running
+cleanup PIDs and services_restarted=false. The private pause directory and restore
+command were returned to the operator. Existing migration approval remains valid.
+The guarded account-switch tool and public-source bundle are prepared, with nine
+focused migration tests passing. It includes automatic rollback on validation
+failure and a guarded explicit rollback mode. No actual account switch is claimed
+until administrator output confirms the real UID/GID/path and media-canary checks.
+Resource-limit application and application-code deployment are excluded from this
+account-switch execution; existing backups and model/reasoning settings are kept.

@@ -824,3 +824,65 @@ snapshots, concurrent-edit refusal and guarded/idempotent restoration. A test
 initially caught standard `2>&1` redirection being mistaken for a background-job
 operator; that parsing bug was fixed before publication. These tests used fixture
 crontabs and mocked installation. No live crontab has been changed by the assistant.
+
+### Guarded account-switch executable for this reviewed VPS
+
+The administrator has paused the scoped cleanup schedule and reported no running
+cleanup PIDs. `scripts/migrate_service_account.py` now implements the authorized
+account-only operation for this exact fleet and UID999/GID987. It is deliberately
+not a general deployment tool. The public-source bundle contains five reviewed
+Python files and their SHA256SUMS; no production data, credentials or binaries.
+
+After verifying the pinned bundle digest, extract it into a NEW0700 root directory,
+verify its internal checksums, and run its `migrate_service_account.py --apply`
+using `/opt/vidapp/venv/bin/python3 -B`. Launch it through a transient systemd
+service with private file logging so the operation is managed separately from the
+Termius terminal. Keep the terminal open until the result is available. Do not
+rerun an interrupted/failed attempt blindly; inspect its saved transaction first.
+
+The tool checks the expected account, private directories, unchanged data layout,
+root baseline identities, control-group service stopping, queue configuration and
+paused cleanup state before changing live services. It generates a tiny synthetic
+video as `vidapp` before the interruption. It saves current unit definitions in a
+fresh private `/root/fastvideos-account-switch.*` directory and prints that path
+and an explicit guarded rollback command. Do not share the saved definitions.
+
+The operation stops the web service to close admission; public requests can return
+502/503 during drain/restart. It waits for two successive idle queue checks, with
+a120-second drain budget. A busy/future-job refusal before ownership changes
+restarts and health-checks the unchanged baseline rather than killing workers.
+After idle, it stops workers, rechecks the cleanup pause, rejects data symlinks or
+extra mounts, saves original recursive ACL/owner metadata, then changes only the
+reviewed data tree ownership. It creates a private writable cookie copy, restricts
+the retained root copy to0600 and adds the account/private-path settings through
+new protected environment/drop-in files. Existing files at these new targets
+cause refusal, not overwriting. Code, venv, packages, Nginx, Redis and worker
+resource limits are not changed.
+
+On restart the web becomes reachable before the processing canary finishes—there
+is no verified Nginx maintenance gate. The tool waits for health, checks all real/
+effective UIDs/GIDs and runtime path settings, and runs the existing private Media
+Tools upload/process/download canary. Validation failure closes web admission and
+attempts a drained rollback. Original configuration files are not overwritten;
+only newly installed, still-matching drop-ins are removed and original data ACLs
+restored. Newly created canary files/private cookie/cache data are preserved.
+Newer unrelated configuration edits cause refusal. Existing backup archives are
+never replaced. Root rollback uses the retained root cookie with0600 permissions.
+
+Successful account validation restores the cleanup schedule using the guarded
+cron helper. If someone edited cron concurrently, services remain on the validated
+new account and the result explicitly says cleanup restoration is pending. If
+rollback cannot validate the baseline, the tool attempts to keep the web stopped
+and reports MANUAL_RECOVERY_REQUIRED; use its private transaction/ACL evidence.
+The printed `--rollback` command can also perform guarded recovery after the
+operation; it pauses the cleanup schedule again if needed. Do not use it to undo
+later unrelated service changes without reviewing those changes first.
+
+Ten focused migration tests passed using isolated files and mocked systemd/RQ/
+HTTP boundaries: successful configuration/private-copy handling, drain-abort
+without chown, canary failure rollback, failed-rollback web closure, cron-conflict
+handling, path/config refusal and bounded startup-health retries. These are not
+production integration results. Actual account migration, per-worker behavior and
+VPS canary results are pending administrator execution. The canary checks one
+compression flow; it does not certify every downloader/transcription feature.
+Worker resource limits remain a subsequent independently validated change.
