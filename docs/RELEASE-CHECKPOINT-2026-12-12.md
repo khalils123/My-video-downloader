@@ -243,3 +243,13 @@ sanitized summary should be shared; saved unit definitions may contain secrets.
 Five targeted tests passed, including wrong/missing worker refusal and read-only
 registry behavior. These are mocked Redis tests; actual VPS queue validation is
 pending the administrator's execution. Previous completed checks were not rerun.
+
+## Scheduled-writer handling prepared
+
+Administrator output identifies only `/opt/vidapp/cleanup_media_tools.py` in the
+matching root cron entry. The readiness snapshot reports queue DB0/name
+`video-downloader` and zero work in every checked registry/current-worker field.
+The tested scoped cron pause/restore helper is ready for administrator execution
+within the existing migration authorization. Actual pause, web admission closure,
+final drain, ACL capture and account migration remain pending; no zero-job
+snapshot is being presented as a completed maintenance drain.

@@ -792,3 +792,35 @@ validate ownership/mode and use them without recreating or recursively chowning
 existing paths. Cookie copy/environment drop-ins are still pending. Worker resource
 limits should be applied and validated separately from the identity change so a
 failure has a clear rollback scope.
+
+### Pause the identified media cleanup schedule
+
+The administrator's readiness summary identified Redis DB0 queue
+`video-downloader`, both expected workers and zero queued/started/scheduled/
+deferred/current jobs at snapshot time. Root crontab has one matching active
+entry invoking `/opt/vidapp/cleanup_media_tools.py`. This snapshot is not a drain
+proof while web admission remains open.
+
+Use the pinned `scripts/pause_media_cleanup.py pause` as root under the already
+approved migration window. It comments only that one reviewed entry, preserving
+all other crontab content. It saves private original/paused copies in a fresh
+`/root/fastvideos-cleanup-pause.*` directory, checks for concurrent edits before
+installation, verifies the installed result and reports any currently running
+cleanup Python PIDs. It does not stop cron, kill processes, restart services or
+change file ownership. A compound job, duplicate entry or existing pause marker
+causes refusal instead of guessing. Root cron must not be edited concurrently;
+crontab has no atomic compare-and-swap API, so keep one operator for this window.
+
+Save the printed `restore_command`. Run it when migration is validated, or if the
+window is postponed. Restore refuses to overwrite newer cron edits; reconcile
+those privately. Do not send `crontab.before` or `crontab.paused` to chat. A failure
+with a state directory may mean cron is already paused; inspect before retrying.
+Wait for any listed cleanup process to finish naturally. Recheck for writers
+immediately before ownership changes after web admission is stopped; a process
+snapshot cannot exclude a cron invocation already in flight.
+
+Nine focused tests passed for scoped pause, duplicate/compound refusal, private
+snapshots, concurrent-edit refusal and guarded/idempotent restoration. A test
+initially caught standard `2>&1` redirection being mistaken for a background-job
+operator; that parsing bug was fixed before publication. These tests used fixture
+crontabs and mocked installation. No live crontab has been changed by the assistant.
