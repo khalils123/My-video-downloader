@@ -1,5 +1,44 @@
 # Release checkpoint — 2026-12-12
 
+## Legacy hook PATH validation correction — current checkpoint
+
+Administrator reports all three legacy services resolve both media executables
+through `/usr/bin`, with unchanged binary SHA-256 digests. The first preparation
+failed at `approved media hashes and effective PATH` with ValueError. That old
+stage combined protected-path, configured-hash, PATH-prefix and venv-shadow
+checks, so the supplied error does not prove which individual condition failed.
+No actual production digest/configuration values were provided to the assistant.
+
+Review confirmed there are **no hardcoded approved hashes** in the script:
+it compares protected JSON `media_sha256` values with the installed binaries.
+A separate overly strict condition required PATH's first entry to be exactly
+`/usr/bin`. This is not equivalent to verified executable resolution. Corrected
+the legacy preparation check to resolve each tool through the effective PATH,
+including Gunicorn publisher children, and require the approved canonical file.
+Search directories and candidate routes must be root-controlled and not writable
+by group/others; protected usr-merge aliases are supported. Empty/relative entries,
+shadow binaries, venv shadows and mismatched approved hashes still fail closed.
+Fixed diagnostic codes now distinguish missing/invalid hashes, mismatched hashes,
+untrusted paths, resolution failures and venv shadows without exposing secrets.
+The full immutable-release preflight helper remains unchanged.
+
+Partial-state review: the failed stage precedes the gate-directory mkdir,
+fixture generation, private state creation and configuration replacement. This
+script therefore could not have changed those files in the reported failed run.
+The downloaded root script remains. The assistant has no direct production SSH
+access and has not independently inspected the VPS filesystem. Updated script
+prints metadata-only existing state counts and before/after change indicators;
+it deletes or overwrites no prior backups. Existing state may predate that run.
+
+Actual validation: 34 focused tests passed after fixing a test import-path error.
+Tests include real Cloud FFmpeg/ffprobe fixture processing, real protected-prefix
+resolution, root-owned writable-path refusal, aliases, shadows, missing/mismatched
+hashes, empty/relative PATH entries, atomic configuration writes and rollback.
+These do not constitute production execution or full VPS integration testing.
+No services restarted, maintenance activated, worker limits applied or code
+deployed. Model and reasoning configuration unchanged. Await corrected root run.
+
+
 ## Legacy hook preparation — current checkpoint
 
 Administrator reports the launcher, three helpers, operator venv/offline

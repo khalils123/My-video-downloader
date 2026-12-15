@@ -101,8 +101,8 @@ Coordinate with other administrators: do not concurrently edit this JSON.
 
 ## Executed validation
 
-In the Cloud workspace, 22 focused tests passed: eleven new preparation tests,
-five existing queue-readiness tests, and six existing hook/preflight tests.
+In the Cloud workspace, 34 focused tests passed: twenty-three preparation/media
+resolution tests, five queue-readiness tests, and six hook/preflight tests.
 The new tests cover source mismatches, endpoint restrictions, missing worker
 registrations, private atomic writes, rollback preservation and real FFmpeg
 fixture generation/ffprobe inspection. The Cloud fixture test runs as the
@@ -113,3 +113,36 @@ The root script has **not** been executed against production, nor has the full
 systemd/proc/Redis preparation transaction been tested end-to-end on a cloned
 VPS. Tests do not establish production readiness. No application dependencies,
 worker limits, models or reasoning configuration were changed.
+
+
+## Corrected legacy executable resolution and failure diagnosis
+
+The original preparation's `/usr/bin`-first condition rejected a protected
+prefix such as `/usr/local/bin` even when neither tool was present there. The
+corrected script checks actual PATH lookup and requires the selected canonical
+file to equal the approved `/usr/bin` binary. Root-protected directory prefixes
+and Ubuntu usr-merge aliases are accepted; writable/untrusted search paths,
+relative/empty entries and shadow executables are rejected. The immutable
+release preflight's separate PATH policy has not been changed or bypassed.
+
+Approved hashes are read from the private JSON, not hardcoded in this script.
+The root administrator's unchanged-hash report alone cannot prove those JSON
+values match. Errors now show fixed diagnostic codes, for example:
+
+* `APPROVED_HASH_MISSING_OR_INVALID_ffmpeg`: approved JSON value is missing or malformed.
+* `APPROVED_HASH_MISMATCH_ffmpeg`: installed binary differs from the configured digest.
+* `PATH_RESOLVES_UNAPPROVED_BINARY_ffmpeg`: a different executable wins PATH lookup.
+* `UNTRUSTED_MEDIA_SEARCH_PATH`: a search path is not root-controlled or is writable.
+* `VENV_SHADOWS_APPROVED_BINARY_ffprobe`: a separate virtualenv tool is present.
+
+Do not replace approved hashes automatically. A hash mismatch needs private
+comparison with the previously approved evidence. No actual production digests
+were supplied to the assistant, and no VPS success is claimed.
+
+A failure at the old media-check stage occurred before any gate-parent mkdir,
+fixture/state creation or JSON replacement. No rollback of those operations is
+needed for that failed invocation. The downloaded script remains. The corrected
+script reports existing private-state count and whether JSON, state count or the
+canonical gate changed during this run, without exposing configuration values.
+The canonical-gate snapshot does not prove anything about a custom configured
+gate; the preparation itself separately refuses an existing configured gate.

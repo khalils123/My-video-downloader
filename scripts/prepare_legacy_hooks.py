@@ -100,6 +100,74 @@ def queue_state(connection, name, expected_pids):
 
 
 
+class MediaValidationError(ValueError):
+    """Messages contain fixed diagnostic codes only, never environment values."""
+
+
+def secure_resolution_path(path):
+    # Permit root-controlled Ubuntu usr-merge aliases, but inspect both the
+    # lexical route and resolved route. Protect absent PATH entries' parents
+    # too: an unprivileged user must not be able to insert an executable later.
+    path = Path(path)
+    for item in (path, *path.parents):
+        try:
+            metadata = item.lstat()
+        except FileNotFoundError:
+            continue
+        if metadata.st_uid != 0 or (not stat.S_ISLNK(metadata.st_mode) and metadata.st_mode & 0o022):
+            raise MediaValidationError('UNTRUSTED_MEDIA_SEARCH_PATH')
+        try:
+            protected(item.resolve(strict=True))
+        except (OSError, ValueError):
+            raise MediaValidationError('UNTRUSTED_MEDIA_RESOLVED_PATH') from None
+
+
+def verify_media(settings, environments, media_dir=Path('/usr/bin'), venv_bin=Path('/opt/vidapp/venv/bin')):
+    for name in ('ffmpeg', 'ffprobe'):
+        binary = media_dir / name
+        secure_resolution_path(binary)
+        approved = binary.resolve(strict=True)
+        if not approved.is_file() or not os.access(approved, os.X_OK):
+            raise MediaValidationError('APPROVED_BINARY_NOT_EXECUTABLE_' + name)
+        digest = hashlib.sha256(approved.read_bytes()).hexdigest()
+        expected = settings.get('media_sha256', {}).get(name)
+        if not isinstance(expected, str) or len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected):
+            raise MediaValidationError('APPROVED_HASH_MISSING_OR_INVALID_' + name)
+        if expected != digest:
+            raise MediaValidationError('APPROVED_HASH_MISMATCH_' + name)
+        for env in environments.values():
+            entries = env.get('PATH', '').split(':')
+            if any(not item.startswith('/') for item in entries):
+                raise MediaValidationError('PATH_EMPTY_OR_RELATIVE_ENTRY_' + name)
+            found = None
+            for entry in entries:
+                secure_resolution_path(entry)
+                candidate = Path(entry) / name
+                # Refuse dangling links and unsafe candidates even if root
+                # would skip them. This must remain safe for the service user.
+                if candidate.exists() or candidate.is_symlink():
+                    secure_resolution_path(candidate)
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    found = candidate.resolve(strict=True)
+                    break
+            if found != approved:
+                raise MediaValidationError('PATH_RESOLVES_UNAPPROVED_BINARY_' + name)
+        shadow = venv_bin / name
+        if shadow.exists() or shadow.is_symlink():
+            secure_resolution_path(shadow)
+            if shadow.resolve(strict=True) != approved:
+                raise MediaValidationError('VENV_SHADOWS_APPROVED_BINARY_' + name)
+
+
+def preparation_snapshot():
+    """Metadata only; no secret values, no restoration or deletions."""
+    return {
+        'config_digest': hashlib.sha256(CONFIG.read_bytes()).hexdigest(),
+        'private_state_count': len(list(CONTROL.glob('legacy-hooks-*'))),
+        'canonical_gate_exists': os.path.lexists('/var/lib/fastvideos-release/maintenance'),
+    }
+
+
 def generate_fixture():
     fixture = run(['runuser', '-u', 'vidapp', '--', '/usr/bin/ffmpeg', '-nostdin', '-v', 'error',
         '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=24', '-f', 'lavfi', '-i',
@@ -186,7 +254,9 @@ def prepare():
     if not publisher_pids:
         raise ValueError('No live Gunicorn publishers found')
     for pid in publisher_pids:
-        if endpoint(environment_for(int(pid))) != endpoints[0]:
+        child_environment = environment_for(int(pid))
+        environments['publisher-' + pid] = child_environment
+        if endpoint(child_environment) != endpoints[0]:
             raise ValueError('Gunicorn publisher queue differs')
     host, port, database, name = endpoints[0]
     STAGE = 'Redis registrations and worker metadata'
@@ -198,20 +268,7 @@ def prepare():
         if connection.smembers('rq:queues'):
             raise ValueError('DB1 queue registrations require review')
     STAGE = 'approved media hashes and effective PATH'
-    # Check approved hashes; recording observed hashes is not security approval.
-    for name in ('ffmpeg', 'ffprobe'):
-        binary = Path('/usr/bin') / name
-        protected(binary.resolve(strict=True))
-        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-        if settings.get('media_sha256', {}).get(name) != digest:
-            raise ValueError('Existing approved media digest missing or mismatched')
-        for env in environments.values():
-            entries = env.get('PATH', '').split(':')
-            if not entries or entries[0] != '/usr/bin' or any(not p.startswith('/') for p in entries):
-                raise ValueError('Effective media PATH fails existing preflight policy')
-        shadow = Path('/opt/vidapp/venv/bin') / name
-        if (shadow.exists() or shadow.is_symlink()) and shadow.resolve() != binary.resolve():
-            raise ValueError('Production venv shadows approved media binary')
+    verify_media(settings, environments)
     STAGE = 'gate location and disk reserve'
     gate = Path(settings.get('gate', '/var/lib/fastvideos-release/maintenance'))
     if not gate.is_absolute() or gate.exists() or gate.is_symlink():
@@ -284,10 +341,20 @@ if __name__ == '__main__':
                 raise ValueError('Root required')
             rollback(sys.argv[2])
         elif len(sys.argv) == 1:
-            prepare()
+            before = preparation_snapshot()
+            print(json.dumps({'existing_preparation_state_count': before['private_state_count'],
+                              'canonical_gate_exists': before['canonical_gate_exists']}))
+            try:
+                prepare()
+            finally:
+                after = preparation_snapshot()
+                print(json.dumps({'configuration_changed_this_run': before['config_digest'] != after['config_digest'],
+                                  'new_preparation_state_count': after['private_state_count'] - before['private_state_count'],
+                                  'canonical_gate_changed_this_run': before['canonical_gate_exists'] != after['canonical_gate_exists']}))
         else:
             raise ValueError('Usage: prepare_legacy_hooks.py [--rollback STATE_DIRECTORY]')
     except Exception as error:
         # Never print process environment, protected JSON, Redis URLs or subprocess output.
-        print('Legacy hook preparation refused at ' + STAGE + ': ' + type(error).__name__)
+        detail = str(error) if isinstance(error, MediaValidationError) else type(error).__name__
+        print('Legacy hook preparation refused at ' + STAGE + ': ' + detail)
         raise SystemExit(1)

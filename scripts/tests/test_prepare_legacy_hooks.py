@@ -80,3 +80,87 @@ class PreparationTests(unittest.TestCase):
             result = subprocess.run(['/usr/bin/ffprobe', '-v', 'error', '-show_streams', '-of', 'json', str(path)], check=True, capture_output=True)
             self.assertEqual({s['codec_type'] for s in json.loads(result.stdout)['streams']}, {'audio', 'video'})
         self.assertLessEqual(len(fixture), 2 * 1024**2)
+
+
+class MediaResolutionTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / 'bin'; self.bin.mkdir()
+        self.prefix = self.root / 'prefix'; self.prefix.mkdir()
+        self.venv = self.root / 'venv'; self.venv.mkdir()
+        self.hashes = {}
+        for name in ('ffmpeg', 'ffprobe'):
+            file = self.bin / name
+            file.write_bytes(b'approved fixture binary ' + name.encode())
+            file.chmod(0o755)
+            self.hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
+
+    def verify(self, path, hashes=None):
+        # Test resolution independently of ownership; the temporary workspace
+        # is deliberately not root-owned. Protection has separate real tests.
+        with patch.object(subject, 'secure_resolution_path'):
+            subject.verify_media({'media_sha256': self.hashes if hashes is None else hashes},
+                                 {'service': {'PATH': path}}, self.bin, self.venv)
+
+    def test_protected_prefix_without_media_is_valid(self):
+        self.verify(str(self.prefix) + ':' + str(self.bin))
+
+    def test_alias_to_approved_directory_is_valid(self):
+        alias = self.root / 'alias'; alias.symlink_to(self.bin, target_is_directory=True)
+        self.verify(str(alias))
+
+    def test_shadow_binary_is_rejected(self):
+        file = self.prefix / 'ffmpeg'; file.write_bytes(b'wrong'); file.chmod(0o755)
+        with self.assertRaisesRegex(subject.MediaValidationError, 'PATH_RESOLVES_UNAPPROVED_BINARY_ffmpeg'):
+            self.verify(str(self.prefix) + ':' + str(self.bin))
+
+    def test_empty_or_relative_search_entry_rejected(self):
+        for path in (':' + str(self.bin), 'relative:' + str(self.bin), str(self.bin) + ':'):
+            with self.subTest(path=path), self.assertRaisesRegex(subject.MediaValidationError, 'PATH_EMPTY_OR_RELATIVE'):
+                self.verify(path)
+
+    def test_wrong_hash_not_replaced(self):
+        wrong = dict(self.hashes, ffmpeg='0' * 64)
+        with self.assertRaisesRegex(subject.MediaValidationError, 'APPROVED_HASH_MISMATCH_ffmpeg'):
+            self.verify(str(self.bin), wrong)
+        self.assertEqual(wrong['ffmpeg'], '0' * 64)
+
+    def test_placeholder_hash_distinguished(self):
+        with self.assertRaisesRegex(subject.MediaValidationError, 'APPROVED_HASH_MISSING_OR_INVALID_ffmpeg'):
+            self.verify(str(self.bin), {})
+
+    def test_venv_shadow_rejected_even_outside_path(self):
+        (self.venv / 'ffprobe').write_bytes(b'wrong')
+        with self.assertRaisesRegex(subject.MediaValidationError, 'VENV_SHADOWS_APPROVED_BINARY_ffprobe'):
+            self.verify(str(self.bin))
+
+    def test_real_non_root_owned_path_rejected(self):
+        with self.assertRaises(subject.MediaValidationError):
+            subject.secure_resolution_path(self.prefix)
+
+    def test_real_root_owned_usr_merge_alias_accepted(self):
+        subject.secure_resolution_path(Path('/bin'))
+        subject.secure_resolution_path(Path('/usr/bin/ffmpeg'))
+
+    def test_existing_preflight_still_requires_first_entry(self):
+        import sys
+        with patch.object(sys, 'path', [str(Path('scripts').resolve()), *sys.path]):
+            from scripts.vidapp_release_preflight import verify_media_path
+        with self.assertRaises(ValueError):
+            verify_media_path('PATH=/usr/local/bin:/usr/bin', '/usr/bin')
+
+    def test_real_cloud_media_resolution_with_protected_prefix(self):
+        import hashlib
+        hashes = {name: hashlib.sha256((Path('/usr/bin') / name).read_bytes()).hexdigest()
+                  for name in ('ffmpeg', 'ffprobe')}
+        subject.verify_media({'media_sha256': hashes}, {'service': {'PATH': '/usr/local/bin:/usr/bin'}},
+                             venv_bin=Path('/usr/bin'))
+
+    def test_root_owned_writable_path_rejected(self):
+        from types import SimpleNamespace
+        with patch.object(Path, 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=0o40777)):
+            with self.assertRaisesRegex(subject.MediaValidationError, 'UNTRUSTED_MEDIA_SEARCH_PATH'):
+                subject.secure_resolution_path(Path('/example'))
