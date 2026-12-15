@@ -1,5 +1,33 @@
 # Release checkpoint — 2026-12-12
 
+## Legacy hook preparation — current checkpoint
+
+Administrator reports the launcher, three helpers, operator venv/offline
+packages installed; production pip check and health passed. Protected config
+exists at `/etc/fastvideos/release-hooks.json`, root-owned0600. All three legacy
+services run as `vidapp`; registered queue is `video-downloader` in DB0; DB1 has
+no registered queues. These are administrator-provided results, not fresh
+assistant VPS checks. Nginx cleanup and account migration remain complete.
+
+Prepared `scripts/prepare_legacy_hooks.py` and the exact procedure in
+[LEGACY-HOOK-PREPARATION.md](LEGACY-HOOK-PREPARATION.md). The script checks source,
+process environment and worker registrations before atomically configuring
+only the three legacy services and DB0 queue, with private rollback state. It
+generates a local unprivileged fixture without submitting production work.
+Missing future release/Studio directories are not invented or disk-tested;
+existing release-parent storage is checked instead. Existing immutable-release
+preflight safeguards are preserved and remain blocked for the legacy layout.
+
+Actual Cloud validation: 22 focused tests passed, including real FFmpeg fixture
+creation/ffprobe inspection, plus isolated-environment pip check. Root/VPS
+end-to-end execution has not occurred. No maintenance gate activation, service
+restart, deployment or worker-limit application was performed. Existing
+approved media hashes are required; this does not approve binary provenance.
+HTTP canary execution, external publishers, Nginx gate wiring, immutable layout,
+off-host restoration and previously recorded release gates remain outstanding.
+Model/reasoning configuration unchanged. Await administrator preparation result.
+
+
 ## Account migration completed — 2026-12-14
 
 **Administrator-executed result: ACCOUNT_MIGRATION_VERIFIED; exit status0.**

@@ -889,3 +889,12 @@ production integration results. Actual account migration, per-worker behavior an
 VPS canary results are pending administrator execution. The canary checks one
 compression flow; it does not certify every downloader/transcription feature.
 Worker resource limits remain a subsequent independently validated change.
+
+
+## Current legacy hook configuration preparation
+
+For the existing `/opt/vidapp` production installation, use the single-script
+[legacy hook preparation procedure](LEGACY-HOOK-PREPARATION.md). It supersedes
+example Studio units/DB1 queues in the generic hook configuration for this
+preparation stage. Full immutable-release preflight remains blocked; no gate
+activation, restarts or deployment are part of this procedure.
