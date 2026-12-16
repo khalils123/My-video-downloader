@@ -171,3 +171,35 @@ It refuses partial site authentication or differing process policies. No
 configuration edit, service reload/restart or security-policy change is made.
 Prior failed preparations contain only private evidence; retain them. No gate,
 resource or configuration rollback is needed for those failures.
+
+
+## Public visitor policy selected by the owner
+
+The owner explicitly chose `Public`: Media Tools must remain accessible without
+visitor login. This is an access-policy decision, not a failed authentication
+check to bypass, and not evidence that authentication is enforced. It does not
+authorize maintenance activation, reload/restart, CPU enforcement or deployment.
+Private administrator configuration, dashboards and credentials remain separate.
+
+Use the new kit's `record_public_access.py --state
+/root/fastvideos-maintenance-plan-idq2yzld --visitor-policy public` with the
+existing control venv. This reads the already completed preparation report,
+checks its expected unresolved-auth status and saved Nginx hashes, then copies
+private evidence into a fresh root-private preparation directory. It records
+`PUBLIC_ACCESS_EXPLICITLY_SELECTED`, `authentication_verified=false`, and removes
+only the authentication-policy decision blocker. The source report is unchanged.
+It generates future commands using the new state and kit paths. No inventory,
+HTTP probe, Redis query, configuration update or service action is performed.
+
+Expected result: `PUBLIC_ACCESS_POLICY_RECORDED`, including the new directory,
+`live_changes=false`, `live_action_authorized=false`, and all remaining blockers.
+This record does not attest to rate limiting, upload quotas, SSRF protections or
+other abuse controls for public processing; those retain their separate review
+requirements. No new login prompt should be introduced to resolve this issue.
+If policy recording fails, preserve both directories; no live rollback is needed.
+Do not rerun old preparation packets or manually edit a report status.
+
+Validation after this change:30 focused Cloud tests passed, including preserving
+the original report, retaining all non-policy blockers, refusing failed evidence
+and generating future commands with the new paths. Production policy recording
+has not yet been executed by the assistant.

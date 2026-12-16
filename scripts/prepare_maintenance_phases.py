@@ -236,6 +236,27 @@ def resource_inventory():
                          'status': 'NOT_APPLIED; ancestor capacity and slice membership require review'}}
 
 
+def write_future_commands(state):
+    kit = Path(__file__).resolve().parent
+    python = '/opt/fastvideos/control/.venv/bin/python'
+    def command(script, action):
+        return ' '.join(shlex.quote(str(value)) for value in (python, kit / script, action, state))
+    future = [
+        '# FUTURE PHASES ONLY: separate authorization required; review summary first.',
+        '# Install inactive gate (reloads Nginx; does not activate maintenance):',
+        command('install_prepared_gate.py', '--apply'),
+        '# Roll back inactive gate installation (reloads Nginx):',
+        command('install_prepared_gate.py', '--rollback'),
+        '# Runtime CPU pilot after capacity review:',
+        command('apply_worker_cpu_pilot.py', '--apply'),
+        '# Roll back runtime CPU pilot:',
+        command('apply_worker_cpu_pilot.py', '--rollback'),
+        '# Drain observation ONLY after separate gate activation/publisher-pause authorization:',
+        ' '.join(shlex.quote(str(value)) for value in (python, kit / 'observe_legacy_drain.py', '--observe-authorized-drain')),
+    ]
+    (state / 'future-commands.txt').write_text('\n'.join(future) + '\n')
+
+
 def prepare():
     global STAGE
     if os.geteuid() != 0:
@@ -282,24 +303,7 @@ def prepare():
                            'validation': 'STRUCTURAL_ONLY: full nginx -t required before any authorized reload',
                            'gate_present': False}
         (state / 'worker-cpu-proposal.conf').write_text('[Slice]\nCPUAccounting=yes\nCPUQuota=300%\n')
-        kit = Path(__file__).resolve().parent
-        python = '/opt/fastvideos/control/.venv/bin/python'
-        def command(script, action):
-            return ' '.join(shlex.quote(str(value)) for value in (python, kit / script, action, state))
-        future = [
-            '# FUTURE PHASES ONLY: separate authorization required; review summary first.',
-            '# Install inactive gate (reloads Nginx; does not activate maintenance):',
-            command('install_prepared_gate.py', '--apply'),
-            '# Roll back inactive gate installation (reloads Nginx):',
-            command('install_prepared_gate.py', '--rollback'),
-            '# Runtime CPU pilot after capacity review:',
-            command('apply_worker_cpu_pilot.py', '--apply'),
-            '# Roll back runtime CPU pilot:',
-            command('apply_worker_cpu_pilot.py', '--rollback'),
-            '# Drain observation ONLY after separate gate activation/publisher-pause authorization:',
-            ' '.join(shlex.quote(str(value)) for value in (python, kit / 'observe_legacy_drain.py', '--observe-authorized-drain')),
-        ]
-        (state / 'future-commands.txt').write_text('\n'.join(future) + '\n')
+        write_future_commands(state)
         report['future_commands'] = str(state / 'future-commands.txt')
         report['status'] = ('PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED' if auth_policy == 'disabled'
                             else 'PREPARATION_COMPLETE_REVIEW_REQUIRED')

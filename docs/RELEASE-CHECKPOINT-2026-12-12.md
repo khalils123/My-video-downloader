@@ -1,5 +1,22 @@
 # Release checkpoint — 2026-12-12
 
+## Owner decision: Media Tools stays public
+
+The owner explicitly selected `Public`; visitor login must not be introduced.
+The observed disabled Media Tools guard and absent site credentials are now the
+intended visitor policy, not an unresolved decision. This does not claim auth is
+enforced or approve maintenance, reloads, restarts, resource limits or deployment.
+
+Implemented `record_public_access.py` in the maintenance packet to record the
+choice using completed private report `/root/fastvideos-maintenance-plan-idq2yzld`.
+The root procedure retains that source unchanged, validates saved evidence and
+writes a new private review copy. Only the auth-policy decision blocker is
+removed. Publisher completeness, full Nginx validation, authorized ingress closure,
+stable drain and resource-pilot review remain. No completed checks are rerun.
+Actual Cloud validation:30 focused tests passed. Root policy-recording execution
+is pending. No production mutation, model or reasoning setting change occurred.
+
+
 ## Maintenance preparation authentication mismatch diagnosed
 
 Administrator evidence: the maintenance packet checksums passed but preparation

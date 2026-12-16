@@ -8,7 +8,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ['prepare_maintenance_phases.py', 'install_prepared_gate.py',
-         'apply_worker_cpu_pilot.py', 'observe_legacy_drain.py']
+         'apply_worker_cpu_pilot.py', 'observe_legacy_drain.py', 'record_public_access.py']
 
 
 def build():

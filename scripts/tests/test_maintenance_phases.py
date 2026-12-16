@@ -220,3 +220,40 @@ class AuthenticationPolicyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cpu.apply(state)
                 write.assert_not_called()
+
+
+class PublicPolicyTests(unittest.TestCase):
+    def report(self):
+        return {'status': 'PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED', 'live_changes': False,
+                'authentication': {'status': 'NOT_ENFORCED_REQUIRES_POLICY_REVIEW'},
+                'blocked': ['authentication policy decision (guard currently disabled)', 'publisher completeness', 'full nginx test']}
+
+    def test_only_policy_blocker_removed_original_preserved(self):
+        import record_public_access as public
+        original = self.report()
+        updated = public.review_public_policy(original)
+        self.assertEqual(len(original['blocked']), 3)
+        self.assertEqual(updated['blocked'], ['publisher completeness', 'full nginx test'])
+        self.assertFalse(updated['authentication']['authentication_verified'])
+        self.assertFalse(updated['live_action_authorized'])
+        self.assertEqual(updated['visitor_access_policy'], 'public')
+
+    def test_failed_preparation_cannot_be_approved(self):
+        import record_public_access as public
+        report = self.report(); report['status'] = 'PREPARATION_FAILED_NO_LIVE_CHANGES'
+        with self.assertRaises(ValueError):
+            public.review_public_policy(report)
+
+    def test_unexpected_authentication_status_refused(self):
+        import record_public_access as public
+        report = self.report(); report['authentication']['status'] = 'unknown'
+        with self.assertRaises(ValueError):
+            public.review_public_policy(report)
+
+    def test_generated_commands_use_new_state_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            prep.write_future_commands(path)
+            text = (path / 'future-commands.txt').read_text()
+            self.assertIn(str(path), text)
+            self.assertIn('separate authorization required', text)
