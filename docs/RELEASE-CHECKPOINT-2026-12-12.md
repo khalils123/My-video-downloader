@@ -1,6 +1,38 @@
 # Release checkpoint — 2026-12-12
 
 
+## Shared worker CPU pilot applied — administrator evidence
+
+After separate explicit authorization, the administrator executed the saved
+CPU-pilot command. Terminal output confirms:
+`CPU_PILOT_APPLIED_RUNTIME_ONLY; shared 300%; memory/process limits unchanged`.
+
+Under the reviewed helper's successful path, this follows effective ancestor
+capacity and worker-slice membership checks, baseline health, private rollback
+evidence creation, runtime-only systemd quota application, verification of the
+effective cpu.max ratio, and post-change public health/Media Tools checks.
+This is administrator-executed evidence; the assistant did not independently
+access production. Do not rerun the apply command or completed checks.
+
+The existing two-worker slice now has a combined average CPU ceiling equivalent
+to three cores, not three cores per worker or a dedicated CPU reservation.
+Both workers and the vidapp service account are preserved. MemoryHigh, MemoryMax,
+TasksMax, application code and model settings were not changed. No restart,
+maintenance activation or deployment was performed by this pilot. The limit is
+runtime-only and is cleared by reboot; persistence has not been authorized.
+
+Retain the private cpu-pilot-before.json and the generated guarded rollback
+command with the preparation evidence. No processing-speed benchmark, loaded
+latency improvement or representative peak memory/PID measurements have been
+established by the success message. Resource monitoring under representative
+workloads remains necessary before selecting hard memory limits or persistence.
+Inactive Nginx gate installation remains complete; publisher quiescence, actual
+admission-closure testing, stable drain and other release gates remain pending.
+No new tests were run for this documentation-only checkpoint update. Model and
+reasoning configuration remains unchanged.
+
+
+
 ## Inactive Nginx gate installation completed — administrator evidence
 
 Following explicit authorization for inactive-gate installation and graceful
