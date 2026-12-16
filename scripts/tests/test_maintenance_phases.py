@@ -178,3 +178,45 @@ class CpuRollbackTests(unittest.TestCase):
             self.assertEqual(calls, [('workers.slice', '300%'), ('workers.slice', 'infinity')])
             self.assertEqual(control.read_text(), 'max 100000')
             self.assertTrue((state / 'cpu-pilot-before.json').is_file())
+
+
+class AuthenticationPolicyTests(unittest.TestCase):
+    def test_unused_password_does_not_enable_guard(self):
+        env = {b'MEDIA_TOOLS_PASSWORD': b'private', b'MEDIA_TOOLS_REQUIRE_AUTH': b'0'}
+        self.assertEqual(prep.authentication_policy([env, env]), 'disabled')
+
+    def test_media_guard_enabled(self):
+        self.assertEqual(prep.authentication_policy([{b'MEDIA_TOOLS_REQUIRE_AUTH': b'1'}]), 'enforced')
+
+    def test_site_guard_enabled(self):
+        self.assertEqual(prep.authentication_policy([{b'SITE_USER': b'user', b'SITE_PASSWORD': b'private'}]), 'enforced')
+
+    def test_partial_site_guard_refused(self):
+        with self.assertRaises(ValueError):
+            prep.authentication_policy([{b'SITE_PASSWORD': b'private'}])
+
+    def test_inconsistent_workers_refused(self):
+        with self.assertRaises(ValueError):
+            prep.authentication_policy([{}, {b'MEDIA_TOOLS_REQUIRE_AUTH': b'1'}])
+
+    def test_empty_process_set_refused(self):
+        with self.assertRaises(ValueError):
+            prep.authentication_policy([])
+
+    def test_unresolved_auth_blocks_gate_apply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / 'summary.json').write_text(json.dumps({'status': 'PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED'}))
+            with patch.object(gate.os, 'geteuid', return_value=0), patch.object(gate, 'protected'), patch.object(gate, 'atomic') as write:
+                with self.assertRaises(ValueError):
+                    gate.apply(state)
+                write.assert_not_called()
+
+    def test_unresolved_auth_blocks_cpu_apply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / 'summary.json').write_text(json.dumps({'status': 'PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED'}))
+            with patch.object(cpu.os, 'geteuid', return_value=0), patch.object(cpu, 'protected'), patch.object(cpu, 'set_quota') as write:
+                with self.assertRaises(ValueError):
+                    cpu.apply(state)
+                write.assert_not_called()

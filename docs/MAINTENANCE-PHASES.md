@@ -21,7 +21,10 @@ rollback is necessary because there were no live changes.
 
 New checks/artifacts:
 
-* Authentication: six GET requests against random missing Media Tools task IDs;
+* Authentication: first classify the running web master/children policy. If both
+  guards are disabled, record `NOT_ENFORCED_REQUIRES_POLICY_REVIEW` and skip
+  repeated HTTP probes; continue independent inventory/staging only. If a guard
+  is enabled, use six GET requests against random missing Media Tools task IDs;
   loopback and public HTTPS must each return 401 anonymously, 401 with incorrect
   credentials, and 404 with configured credentials. No upload or processing job.
 * Publisher inventory: matching cron line numbers, systemd service definitions,
@@ -41,6 +44,10 @@ New checks/artifacts:
   structural; it is not a successful full Nginx configuration test.
 
 Success prints `PREPARATION_COMPLETE_REVIEW_REQUIRED` plus sanitized metadata.
+With authentication disabled, completion instead prints
+`PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED`; existing apply helpers reject this
+status. It is not an authentication pass and does not approve public access.
+A separate policy decision is needed before advancing to live changes.
 It generates `future-commands.txt` with **actual absolute kit/state paths**,
 so the administrator need not guess paths or choose the latest backup. These
 commands are for separate future approvals, not instructions to run now.
@@ -135,7 +142,7 @@ attempt's evidence is exclusive; a later pilot requires fresh reviewed state.
 
 ## Executed tests and remaining validation
 
-18 new tests passed in Cloud for gate parsing, unchanged routes, authentication
+26 focused tests passed in Cloud for gate parsing, unchanged routes, authentication
 contract, rejection of ambiguous configurations, ancestor limits, worker/slice
 membership, non-mutating queue observation, and injected failure rollback of
 Nginx configuration and CPU quota. Nginx reload/systemd/production Redis behavior
@@ -145,3 +152,22 @@ VPS. The administrator must review the new preparation result before applying
 any phase. Existing backup/off-host restore and binary security-provenance gates
 retain their prior status. No model/reasoning change, deployment, merge, gate
 activation, restart or resource enforcement was performed by the assistant.
+
+
+## Administrator evidence: authentication guard is disabled
+
+The administrator observed 404 for anonymous, incorrect and configured
+credentials on both loopback and HTTPS missing-task probes. Static inspection
+found the route and `_authorize`/`check_auth` functions. Running master/child
+flags then showed media_auth_enabled=false, media_password_present=true,
+site_user_present=false and site_password_present=false in both processes.
+A configured password does not activate the conditional guard. The old script's
+assumption of enforced authentication was incorrect for this legacy deployment.
+
+The corrected preparation preserves the live public-access policy, does not
+repeat the six completed HTTP probes when all web processes still have guards
+disabled, and continues independent inventory/staging with an explicit blocker.
+It refuses partial site authentication or differing process policies. No
+configuration edit, service reload/restart or security-policy change is made.
+Prior failed preparations contain only private evidence; retain them. No gate,
+resource or configuration rollback is needed for those failures.

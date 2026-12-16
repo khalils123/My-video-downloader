@@ -98,6 +98,34 @@ def gate_candidate(source, gate):
     return source[:pos] + snippet + source[pos:]
 
 
+def authentication_policy(environments):
+    """Classify observed process flags; never treat an unused password as a guard."""
+    modes = []
+    for env in environments:
+        user = bool(env.get(b'SITE_USER', b'').strip())
+        password = bool(env.get(b'SITE_PASSWORD', b'').strip())
+        if user != password:
+            raise ValueError('Partially configured site authentication')
+        modes.append('enforced' if user or env.get(b'MEDIA_TOOLS_REQUIRE_AUTH') == b'1' else 'disabled')
+    if not modes or len(set(modes)) != 1:
+        raise ValueError('Web processes disagree on authentication policy')
+    return modes[0]
+
+
+def running_authentication_policy():
+    pid = int(run(['systemctl', 'show', 'vidapp.service', '-p', 'MainPID', '--value']).strip())
+    if pid <= 0:
+        raise ValueError('Web service inactive')
+    children = [int(x) for x in Path(f'/proc/{pid}/task/{pid}/children').read_text().split()]
+    if not children:
+        raise ValueError('No running web publishers')
+    environments = []
+    for process in [pid, *children]:
+        raw = Path(f'/proc/{process}/environ').read_bytes()
+        environments.append(dict(entry.split(b'=', 1) for entry in raw.split(b'\0') if b'=' in entry))
+    return authentication_policy(environments)
+
+
 def auth_check(settings, origin):
     # GET-only status lookup using a random nonexistent task; no upload/enqueue.
     auth = settings.get('canary_auth')
@@ -221,9 +249,19 @@ def prepare():
     print(json.dumps({'private_preparation_directory': str(state)}), flush=True)
     report = {'status': 'PREPARING', 'live_changes': False}
     try:
-        STAGE = 'authentication verification (GET only)'
-        report['authentication'] = {origin: auth_check(settings, origin) for origin in
-                                    ('http://127.0.0.1:8000', 'https://fastvideosdownloader.com')}
+        STAGE = 'effective authentication policy'
+        auth_policy = running_authentication_policy()
+        if auth_policy == 'disabled':
+            report['authentication'] = {
+                'status': 'NOT_ENFORCED_REQUIRES_POLICY_REVIEW',
+                'reason': 'Media guard disabled and site-wide credentials unconfigured in all web processes',
+                'http_probes': 'SKIPPED: prior 404 observations cannot validate an inactive guard',
+                'policy_changed': False,
+            }
+        else:
+            STAGE = 'authentication verification (GET only)'
+            report['authentication'] = {origin: auth_check(settings, origin) for origin in
+                                        ('http://127.0.0.1:8000', 'https://fastvideosdownloader.com')}
         STAGE = 'publisher inventory'
         report['publishers'] = publisher_inventory(state)
         STAGE = 'worker resource inventory'
@@ -263,8 +301,9 @@ def prepare():
         ]
         (state / 'future-commands.txt').write_text('\n'.join(future) + '\n')
         report['future_commands'] = str(state / 'future-commands.txt')
-        report['status'] = 'PREPARATION_COMPLETE_REVIEW_REQUIRED'
-        report['blocked'] = ['publisher completeness and pause plan', 'full candidate Nginx validation',
+        report['status'] = ('PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED' if auth_policy == 'disabled'
+                            else 'PREPARATION_COMPLETE_REVIEW_REQUIRED')
+        report['blocked'] = (['authentication policy decision (guard currently disabled)'] if auth_policy == 'disabled' else []) + ['publisher completeness and pause plan', 'full candidate Nginx validation',
                              'maintenance activation and verified ingress closure', 'stable queue drain',
                              'resource pilot approval and peak-memory measurements']
     except Exception:

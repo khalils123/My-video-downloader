@@ -1,5 +1,33 @@
 # Release checkpoint — 2026-12-12
 
+## Maintenance preparation authentication mismatch diagnosed
+
+Administrator evidence: the maintenance packet checksums passed but preparation
+stopped at GET-only authentication verification with `live_changes=false`.
+All six missing-task probes returned404. Static source inspection found the
+expected status route and authentication functions. Effective web master/child
+flags then confirmed media_auth_enabled=false, media_password_present=true,
+and neither site username nor site password configured in both processes.
+This establishes disabled guard configuration; an unused password is not evidence
+of authentication enforcement. No credentials were displayed.
+
+Corrected preparation to classify effective process policy first. With guards
+disabled it records `NOT_ENFORCED_REQUIRES_POLICY_REVIEW`, skips repeating those
+HTTP probes, and continues independent publisher/resource/gate-candidate work.
+Completion is `PREPARATION_COMPLETE_AUTH_REVIEW_REQUIRED`, which existing gate
+and CPU apply helpers reject. Enforced policies still require the original HTTP
+authentication checks; mixed/partial policies fail closed. No live access policy
+has been changed or approved. Authentication policy remains a separate decision.
+
+Actual Cloud result:26 focused tests passed, including disabled-password flags,
+mixed/partial policy rejection and proof that unresolved authentication prevents
+both gate installation and CPU application. Prior failed preparations only wrote
+new private evidence directories; no live rollback is required. Keep all evidence
+and backups. New packet has not yet run on the VPS. No maintenance activation,
+service restart/reload, resource enforcement, deployment, model or reasoning
+configuration change occurred.
+
+
 ## Legacy hook preparation completed; maintenance phases staged
 
 Administrator reports `LEGACY_CONFIGURATION_PREPARED` from the corrected script.
