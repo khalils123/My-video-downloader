@@ -1,5 +1,30 @@
 # Release checkpoint — 2026-12-12
 
+
+## Inactive Nginx gate installation completed — administrator evidence
+
+Following explicit authorization for inactive-gate installation and graceful
+Nginx reload, the administrator executed the saved exact apply command. Terminal
+output confirms: `INACTIVE_GATE_INSTALLED; maintenance remains off; workers unchanged`.
+
+Under the reviewed installer's success path, this follows unchanged-target and
+candidate checks, full `nginx -t`, graceful Nginx reload and successful public
+health/Media Tools validation. This is administrator-executed evidence from the
+terminal screenshot; the assistant did not independently SSH into production.
+The preceding mistyped-directory attempt did not execute the installer.
+
+The public-access policy recording also completed successfully, retaining the
+original evidence and recording visitor policy public. No login was enabled.
+The inactive gate installation step and its full configuration validation are
+complete; do not repeat them. Keep the private original/candidate and exact
+generated rollback commands. Maintenance activation/ingress closure, publisher
+quiescence, stable drain, resource-pilot approval and representative memory/PID
+measurements remain outstanding. Installed does not mean admission closure has
+been exercised. No worker restart, CPU limit enforcement or application deployment
+was authorized or reported. No new tests were run for this documentation-only
+checkpoint update. Model/reasoning settings remain unchanged.
+
+
 ## Owner decision: Media Tools stays public
 
 The owner explicitly selected `Public`; visitor login must not be introduced.
