@@ -1,5 +1,42 @@
 # Release checkpoint — 2026-12-12
 
+## Legacy hook preparation completed; maintenance phases staged
+
+Administrator reports `LEGACY_CONFIGURATION_PREPARED` from the corrected script.
+Approved FFmpeg/ffprobe hashes are configured and media validation passed after
+`/usr/local/bin` ownership was corrected to root:root. Redis DB0's
+`video-downloader` queue was verified; all five activity counters were zero.
+Protected configuration was updated, a private rollback backup created, and
+production health passed. These are administrator-executed results; do not
+repeat the completed preparation. Model/reasoning configuration is unchanged.
+
+Prepared a public-code-only `deploy/maintenance-phase-kit.tar.gz` and
+[maintenance phase runbook](MAINTENANCE-PHASES.md). The currently authorized
+script performs GET-only authentication checks, publisher discovery, cgroup
+inventory and staging of an inactive Nginx gate candidate. It writes only a new
+root-private evidence directory and generates exact future commands with real
+state/kit paths. Candidate syntax is structurally checked; full production Nginx
+validation remains required. No activation/reload/restart mode is exposed by
+this preparation script.
+
+Separate future scripts provide inactive gate installation with full Nginx
+validation and guarded automatic rollback; read-only drain observation requiring
+existing maintenance; and a runtime-only 300% shared CPU pilot with rollback.
+Both workers and `vidapp` identity are preserved. Hard memory/PID limits remain
+unselected until representative peaks are known. The pilot is subject to effective
+ancestor capacity/membership review and separate approval; it is not applied.
+
+Actual Cloud results: 18 new tests passed, including injected Nginx and CPU
+rollback failures, queue worker activity, authentication contract and unsafe
+configuration rejection. Nginx/systemd/production Redis tests are mocked; Cloud
+has no Nginx executable. No full live maintenance transaction, root preparation,
+Nginx reload, queue drain or resource enforcement has run for this packet.
+Unknown publishers/remote Redis access, admitted in-flight HTTP requests and
+active Nginx gate validation remain blockers to a guaranteed drain. No new
+production modifications, deployment, merge or service restarts were performed.
+The prior off-host restoration and release-security gates retain their status.
+
+
 ## Legacy hook PATH validation correction — current checkpoint
 
 Administrator reports all three legacy services resolve both media executables

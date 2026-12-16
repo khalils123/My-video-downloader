@@ -898,3 +898,12 @@ For the existing `/opt/vidapp` production installation, use the single-script
 example Studio units/DB1 queues in the generic hook configuration for this
 preparation stage. Full immutable-release preflight remains blocked; no gate
 activation, restarts or deployment are part of this procedure.
+
+
+## Next phases after successful legacy hook preparation
+
+Use [MAINTENANCE-PHASES.md](MAINTENANCE-PHASES.md) for authentication, publisher
+inventory, the inactive Nginx gate candidate, conditional drain observation and
+worker CPU pilot preparation. Only the preparation script is authorized now.
+It generates exact future commands; installation/activation/enforcement require
+their own approval. Existing completed checks need not be repeated.
