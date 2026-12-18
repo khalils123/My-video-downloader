@@ -151,7 +151,7 @@ def publisher_inventory(state):
     roots = ['/etc/crontab', '/etc/cron.d', '/var/spool/cron/crontabs',
              '/etc/cron.hourly', '/etc/cron.daily', '/etc/cron.weekly', '/etc/cron.monthly']
     matches = []
-    pattern = re.compile(rb'/opt/vidapp|vidcapture|video-downloader|\brq\b|fastvideos|redis', re.I)
+    pattern = re.compile(rb'/opt/vidapp|vidcapture|video-downloader|\brq\b|fastvideos|\bredis\b', re.I)
     for name in roots:
         root = Path(name)
         paths = sorted(root.iterdir()) if root.is_dir() else [root]
@@ -174,7 +174,8 @@ def publisher_inventory(state):
         except subprocess.CalledProcessError:
             unreadable_units.append(name)
             continue
-        if pattern.search(definition.encode()):
+        actionable = '\n'.join(line for line in definition.splitlines() if line.strip() and not line.lstrip().startswith(('#', ';')))
+        if pattern.search(actionable.encode()):
             units.append(name)
             (state / ('unit-' + str(len(units)) + '.txt')).write_text(definition)
     timers = run(['systemctl', 'list-timers', '--all', '--no-pager', '--no-legend'])

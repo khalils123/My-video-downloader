@@ -427,10 +427,21 @@ def find_duplicate(content_hash, exclude_job_id):
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 def client_ip():
-    # Only honor proxy headers when the deployment explicitly trusts its proxy.
-    if os.environ.get("TRUST_PROXY_HEADERS") == "1":
-        return request.headers.get("X-Real-IP") or request.remote_addr or "unknown"
-    return request.remote_addr or "unknown"
+    # Header trust applies to an explicitly trusted peer, not every caller.
+    peer = request.remote_addr or "unknown"
+    if os.environ.get("TRUST_PROXY_HEADERS") != "1":
+        return peer
+    import ipaddress
+    try:
+        address = ipaddress.ip_address(peer)
+        networks = [ipaddress.ip_network(value.strip()) for value in
+                    os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128").split(",")]
+        if any(address in network for network in networks):
+            return str(ipaddress.ip_address(request.headers.get("X-Real-IP", "")))
+    except ValueError:
+        pass  # Malformed headers/config never allow an attacker-selected rate bucket.
+    return peer
+
 
 def rate_limited(ip, scope="download"):
     key = "vidcapture:rate:" + hashlib.sha256(f"{scope}:{ip}".encode()).hexdigest()
@@ -1027,7 +1038,7 @@ def preview():
         "uploader": info.get("uploader") or info.get("channel"),
         "view_count": info.get("view_count"),
     }
-    redis_conn.setex(cache_key, 120, json.dumps(preview_data))
+    redis_conn.set(cache_key, json.dumps(preview_data), ex=120)
     return jsonify(preview_data)
 
 @app.post("/api/jobs")

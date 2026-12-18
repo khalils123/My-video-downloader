@@ -1,0 +1,54 @@
+{
+  "resources": {
+    "cpus": 2,
+    "cpu_capacity": 2.0,
+    "ram_gb": 8.0,
+    "available_gb": 7.92,
+    "slots": 1,
+    "threads": 2,
+    "device": "cpu",
+    "compute_type": "int8",
+    "model": "small",
+    "preset": "veryfast",
+    "fragments": 2
+  },
+  "source_seconds": 8,
+  "runs": 3,
+  "results": {
+    "720_baseline_two_pass": {
+      "seconds": [
+        5.063,
+        4.632,
+        4.818
+      ],
+      "median": 4.818
+    },
+    "720_optimized_one_pass": {
+      "seconds": [
+        2.955,
+        2.774,
+        2.723
+      ],
+      "median": 2.774
+    },
+    "1080_baseline_two_pass": {
+      "seconds": [
+        9.478,
+        9.753,
+        9.202
+      ],
+      "median": 9.478
+    },
+    "1080_optimized_one_pass": {
+      "seconds": [
+        5.197,
+        5.035,
+        5.599
+      ],
+      "median": 5.197
+    }
+  },
+  "equal_thread_budgets": true,
+  "alternating_order": true,
+  "scope": "Synthetic reference two-pass versus existing one-pass pipeline, equal CPU thread budgets and same CRF/preset; baseline has two lossy passes. This is not a previous-versus-new-release measurement. Not a VPS, network download, speech recognition, tracking or visual-quality benchmark."
+}

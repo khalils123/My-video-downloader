@@ -57,7 +57,10 @@ def verify(settings, previous, candidate):
                for path in (binary, *binary.parents, resolved, *resolved.parents)):
             raise ValueError("Media tools must live on a protected operator path")
         with resolved.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            checksum = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                checksum.update(block)
+            digest = checksum.hexdigest()
         for release in (previous, candidate):
             shadow = release / ".venv/bin" / name
             if shadow.is_symlink() or shadow.exists():

@@ -1,7 +1,7 @@
 {
-  "folder": "/tmp/fv-real-smoke-iytqqdeq",
+  "folder": "/tmp/fv-real-smoke-97yd5t9e",
   "source": {
-    "duration": 62.466667,
+    "duration": 61.8,
     "width": 640,
     "height": 360,
     "fps": 30.0,
@@ -11,10 +11,10 @@
     "audio_codec": "aac",
     "container": "mov,mp4,m4a,3gp,3g2,mj2"
   },
-  "transcript_segments": 20,
+  "transcript_segments": 17,
   "language": "en",
   "whisper_model": "tiny.en",
-  "analysis_seconds": 5.5,
+  "analysis_seconds": 7.75,
   "outputs": [
     {
       "duration": 20.0,
@@ -39,6 +39,6 @@
       "container": "mov,mp4,m4a,3gp,3g2,mj2"
     }
   ],
-  "total_seconds": 18.14,
+  "total_seconds": 37.34,
   "limitations": "Synthetic speech and static background; no real-speaker accuracy or GPU validation."
 }

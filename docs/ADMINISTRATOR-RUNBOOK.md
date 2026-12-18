@@ -363,7 +363,9 @@ Control dependencies/paths must be root-owned; gate directory must be root-owned
 ```bash
 export FASTVIDEOS_HOOK_CONFIG=/etc/fastvideos/release-hooks.json
 PREVIOUS=$(readlink -f /opt/fastvideos/current)
-/opt/fastvideos/control/hooks preflight "$PREVIOUS" "/opt/fastvideos/releases/$RELEASE_SHA"
+CUTOVER_UNITS_JSON=$(/opt/fastvideos/control/.venv/bin/python -c 'import json; print(json.dumps(json.load(open("/etc/fastvideos/release-hooks.json"))["units"]))')
+/opt/fastvideos/control/hooks contract "$CUTOVER_UNITS_JSON"
+/opt/fastvideos/control/hooks preflight "$PREVIOUS" "/opt/fastvideos/releases/$RELEASE_SHA" "$CUTOVER_UNITS_JSON"
 ```
 
 Expected: exit0, no duplicate hostname warning, nonroot active units using current,
@@ -416,7 +418,15 @@ Final acceptance includes actual cgroup enforcement, sustained processing,
 operator alerts, public/private ingress behavior and no legacy regressions.
 
 
-## Review continuation — 2026-12-13
+## Review continuation — 2026-12-13 (historical findings)
+
+Repository continuation: exact service-set validation, an explicit coordinator/hook
+protocol handshake, and a fresh smoke receipt before admission reopening are now
+implemented and tested. The installed VPS helpers have NOT been upgraded. Upgrade
+coordinator and hooks together only in a separately approved release. The nested
+release-tree ownership/ACL review below remains an operator release gate. See
+[continuation validation](CONTINUATION-AUDIT.md) for current evidence.
+
 
 Documentation-only review of feature commit `939effba205dbf71deded30df6ad4b85ef52a311`
 identified additional automation gaps. Keep these as release gates until the

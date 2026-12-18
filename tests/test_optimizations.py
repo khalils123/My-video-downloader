@@ -34,3 +34,21 @@ def test_preview_metadata_reuses_short_cache(app_module,client):
         assert one.status_code==two.status_code==200
         assert one.json==two.json
         assert run.call_count==1
+
+
+def test_proxy_trust_only_accepts_configured_peers(app_module, monkeypatch):
+    monkeypatch.setenv('TRUST_PROXY_HEADERS', '1')
+    monkeypatch.delenv('TRUSTED_PROXY_CIDRS', raising=False)
+    with app_module.app.test_request_context('/', headers={'X-Real-IP': '1.2.3.4'}, environ_overrides={'REMOTE_ADDR': '203.0.113.10'}):
+        assert app_module.client_ip() == '203.0.113.10'
+    with app_module.app.test_request_context('/', headers={'X-Real-IP': '1.2.3.4'}, environ_overrides={'REMOTE_ADDR': '127.0.0.1'}):
+        assert app_module.client_ip() == '1.2.3.4'
+    with app_module.app.test_request_context('/', headers={'X-Real-IP': 'different-bucket-every-request'}, environ_overrides={'REMOTE_ADDR': '127.0.0.1'}):
+        assert app_module.client_ip() == '127.0.0.1'
+
+
+def test_invalid_proxy_network_fails_closed(app_module, monkeypatch):
+    monkeypatch.setenv('TRUST_PROXY_HEADERS', '1')
+    monkeypatch.setenv('TRUSTED_PROXY_CIDRS', 'not-a-network')
+    with app_module.app.test_request_context('/', headers={'X-Real-IP': '1.2.3.4'}, environ_overrides={'REMOTE_ADDR': '127.0.0.1'}):
+        assert app_module.client_ip() == '127.0.0.1'

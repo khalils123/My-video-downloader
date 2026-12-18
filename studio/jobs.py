@@ -12,6 +12,7 @@ from rq import Queue, Retry
 from .config import connection, project_dir, root, setting
 from . import store
 from .resources import profile
+from .cancellation import check, lease_cancelled
 
 BUSY = {"queued", "analyzing", "export_queued", "exporting", "preview_queued", "previewing"}
 
@@ -65,20 +66,25 @@ def capacity(budget):
     if acquired is None:
         raise RuntimeError("Waiting for processing capacity")  # RQ delayed retry.
     stop = threading.Event()
+    cancelled = threading.Event()
 
     def renew():
         while not stop.wait(30):
             try:
                 acquired.extend(120, replace_ttl=True)
             except Exception:
+                cancelled.set()
                 logging.exception("Studio capacity lease lost")
                 return
 
     thread = threading.Thread(target=renew, daemon=True)
     thread.start()
+    token = lease_cancelled.set(cancelled)
     try:
         yield
+        check()
     finally:
+        lease_cancelled.reset(token)
         stop.set()
         thread.join(timeout=2)
         try:
@@ -221,6 +227,7 @@ def process(pid, action="analyze", selected=None, token=None):
                                 budget,
                                 preview,
                             )
+                            check()
                             part.replace(target)
                             details_file.write_text(json.dumps(details), encoding="utf8")
                         details = json.loads(details_file.read_text())
@@ -265,6 +272,7 @@ def process(pid, action="analyze", selected=None, token=None):
                         status="ready" if preview else "done",
                         render_seconds=round(time.monotonic() - started, 2),
                     )
+                check()
                 store.save(project)
             except Exception as exc:
                 logging.exception("Studio task failed: %s %s", pid, action)

@@ -1,5 +1,21 @@
 # Rollback procedure
 
+Repository hook protocol update: upgrade the coordinator and hook implementation
+together after staging validation. Old hooks reject the new `contract` handshake
+before admission closes. `leave` now requires a successful smoke receipt no older
+than 120 seconds, matching the maintenance marker, protected configuration and
+current service MainPIDs, plus runtime executable verification. A failed or stale
+check keeps admission closed; rerun the complete smoke check after recovery. Never
+delete the marker manually to bypass a failure. These changes are not installed
+on the VPS. Retain the old control environment for an explicitly reviewed control
+rollback, as well as previous application releases.
+
+Build candidate dependencies in a new virtual environment using the reviewed
+`requirements-runtime-tested.txt`; do not upgrade the running environment in place.
+The legacy flat `/opt/vidapp` layout still needs a staged, reversible transition
+to immutable releases before the cutover coordinator can be used.
+
+
 Operator entry point: [consolidated administrator runbook](ADMINISTRATOR-RUNBOOK.md).
 
 For secure off-host recovery of the fresh production backup, use

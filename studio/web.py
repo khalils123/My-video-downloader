@@ -140,7 +140,7 @@ def login():
             os.environ["STUDIO_PASSWORD_HASH"], request.form.get("password", "")
         ):
             sid = secrets.token_hex(24)
-            connection().setex("fvstudio:session:" + sid, 8 * 3600, "1")
+            connection().set("fvstudio:session:" + sid, "1", ex=8 * 3600)
             data = dict(
                 sid=sid,
                 csrf=secrets.token_hex(24),

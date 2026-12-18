@@ -87,3 +87,16 @@ class ReleaseTest(unittest.TestCase):
         manifest.write_text(manifest.read_text() + "\n")
         with self.assertRaises(release_vps.subprocess.CalledProcessError):
             release_vps.verify_backup(self.root)
+
+    @patch.object(release_vps, 'health')
+    def test_old_hook_protocol_refused_before_maintenance(self, health):
+        def command(*args, **kwargs):
+            if args[1] == 'contract':
+                raise release_vps.subprocess.CalledProcessError(1, args)
+            raise AssertionError('No subsequent command should execute')
+        with patch.object(release_vps, 'command', side_effect=command):
+            with self.assertRaises(release_vps.subprocess.CalledProcessError):
+                self.cutover()
+        self.backup.assert_not_called()
+        health.assert_not_called()
+        self.assertEqual(self.current.resolve(), self.previous)

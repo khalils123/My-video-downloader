@@ -8,6 +8,8 @@ import os
 import signal
 import sys
 import tempfile
+import time
+from .cancellation import check
 from fractions import Fraction
 from pathlib import Path
 
@@ -17,6 +19,7 @@ FORMATS = "mov,matroska,webm,avi,mpegts,flv,ogg"
 
 
 def run(args, timeout=1800, cwd=None):
+    check()
     # Disk-backed diagnostics prevent large stderr streams exhausting worker RAM.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(
@@ -31,7 +34,18 @@ def run(args, timeout=1800, cwd=None):
             start_new_session=True,
         )
         try:
-            proc.wait(timeout=timeout)
+            deadline = time.monotonic() + timeout
+            while True:
+                check()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    proc.wait(timeout=min(1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            check()
         except BaseException:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -185,19 +199,42 @@ def track_faces(source, start, duration, fallback=0.5):
 
 
 def _track_sampled_faces(cv2, sampled, duration, fallback):
-    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    # OpenCV 5 removed Haar CascadeClassifier. YuNet is a small bundled MIT
+    # model and works offline on both supported OpenCV major versions.
+    if hasattr(cv2, 'FaceDetectorYN_create'):
+        import hashlib
+        model = Path(__file__).parent / 'models/face_detection_yunet_2023mar.onnx'
+        if hashlib.sha256(model.read_bytes()).hexdigest() != '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4':
+            raise ValueError('Face detector model integrity check failed.')
+        detector = cv2.FaceDetectorYN_create(str(model), '', (480, 480), 0.7, 0.3, 5000)
+        cascade = None
+    else:
+        detector = None
+        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     cap = cv2.VideoCapture(str(sampled), cv2.CAP_FFMPEG)
     points, center, previous, pending, votes = [], fallback, {}, None, 0
     try:
         for step in range(math.ceil(duration * 2)):
+            check()
             t = step / 2
             ok, frame = cap.read()
             if not ok:
                 break
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = cascade.detectMultiScale(
-                gray, scaleFactor=1.12, minNeighbors=5, minSize=(25, 25)
-            )
+            if detector is None:
+                faces = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=5, minSize=(25, 25))
+            else:
+                detector.setInputSize((frame.shape[1], frame.shape[0]))
+                _, detections = detector.detect(frame)
+                faces = []
+                for face in (() if detections is None else detections):
+                    if not all(math.isfinite(float(v)) for v in face[:4]):
+                        continue
+                    x, y = max(0, int(face[0])), max(0, int(face[1]))
+                    right = min(frame.shape[1], int(face[0] + face[2]))
+                    bottom = min(frame.shape[0], int(face[1] + face[3]))
+                    if right - x >= 25 and bottom - y >= 25:
+                        faces.append((x, y, right - x, bottom - y))
             best, target, fresh = 0.0, center, {}
             for x, y, w, h in faces:
                 location = (x + w / 2) / gray.shape[1]

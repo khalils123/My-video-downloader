@@ -91,3 +91,13 @@ PYTHONPATH=. .venv/bin/python scripts/benchmark.py
 ALLOW_DISPOSABLE_REDIS=1 REDIS_PORT=16379 PYTHONPATH=. \
   .venv/bin/python scripts/smoke_studio.py
 ```
+
+## Continuation audit
+
+See [the tested repository continuation](docs/CONTINUATION-AUDIT.md) for fixes,
+measured benchmark scope and outstanding production gates. Studio reads inherited
+cgroup-v2 limits and cancels processing when its capacity lease is lost. Face
+tracking supports OpenCV 4/5 with a bundled, hash-verified offline YuNet model;
+[model provenance and license](studio/models/README.md) are included. Face tracking
+is a heuristic, not speaker identification or overlapping-speech separation.
+Public Media Tools and the private Studio workspace retain their separate policies.

@@ -11,18 +11,9 @@ def profile():
     )
     available = psutil.virtual_memory().available
     total = psutil.virtual_memory().total
-    try:
-        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
-        if quota != "max":
-            cpus = min(cpus, max(1, int(quota) // int(period)))
-    except (OSError, ValueError):
-        pass
-    try:
-        maximum = int(Path("/sys/fs/cgroup/memory.max").read_text())
-        used = int(Path("/sys/fs/cgroup/memory.current").read_text())
-        total, available = min(total, maximum), min(available, max(0, maximum - used))
-    except (OSError, ValueError):
-        pass
+    from .cgroups import limits
+    capacity, total, available = limits(cpus, total, available)
+    cpus = max(1, int(capacity))
     gib = 1024**3
     max_jobs = max(1, int(os.getenv("STUDIO_MAX_CONCURRENT", "2")))
     slots = max(1, min(max_jobs, cpus // 2, int(available / (2 * gib))))
@@ -39,6 +30,7 @@ def profile():
         slots = 1  # Avoid model replicas exhausting unknown VRAM.
     return dict(
         cpus=cpus,
+        cpu_capacity=round(capacity, 3),
         ram_gb=round(total / gib, 2),
         available_gb=round(available / gib, 2),
         slots=slots,

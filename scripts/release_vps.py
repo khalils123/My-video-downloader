@@ -94,7 +94,9 @@ def backup(previous, helper, backup_root, includes):
 def cutover(current, previous, release, services, hooks, health_url, create_backup):
     # Hooks share the site's reviewed maintenance mechanism. The health URL
     # and canary must remain reachable through a private path during maintenance.
-    command(str(hooks), "preflight", str(previous), str(release), timeout=120)
+    # Old hooks reject this action, preventing a silent partial protocol upgrade.
+    command(str(hooks), "contract", json.dumps(sorted(services)), timeout=30)
+    command(str(hooks), "preflight", str(previous), str(release), json.dumps(sorted(services)), timeout=120)
     command(str(hooks), "enter", timeout=60)
     switching = False
     try:

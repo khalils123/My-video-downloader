@@ -2,6 +2,8 @@
 """FastVideos cutover hooks. Use a protected operator configuration file."""
 
 import fcntl
+import hashlib
+import tempfile
 import json
 import os
 from pathlib import Path
@@ -51,21 +53,76 @@ def read_config(path):
     return json.loads(path.read_text())
 
 
+def smoke_receipt(config, gate):
+    metadata = gate.stat()
+    pids = {}
+    for unit in config['units']:
+        result = subprocess.run(['systemctl', 'show', unit, '-p', 'MainPID', '--value'],
+                                capture_output=True, text=True, check=True, timeout=5)
+        pid = int(result.stdout.strip())
+        if pid <= 0:
+            raise ValueError('Required service is inactive')
+        pids[unit] = pid
+    return {'gate': [metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns],
+            'config': hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
+            'pids': pids}
+
+
+def save_smoke_receipt(config, gate, expected=None):
+    current = smoke_receipt(config, gate)
+    if expected is not None and current != expected:
+        raise ValueError("Services or gate changed during smoke verification")
+    receipt = dict(current, verified_at=time.time())
+    fd, temporary = tempfile.mkstemp(prefix='.smoke-', dir=gate.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(receipt, stream)
+        os.replace(temporary, gate.parent / '.verified-smoke.json')
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def validate_smoke_receipt(config, gate):
+    receipt_path = gate.parent / '.verified-smoke.json'
+    receipt = read_config(receipt_path)
+    age = time.time() - receipt.pop('verified_at')
+    if not 0 <= age <= 120 or receipt != smoke_receipt(config, gate):
+        raise ValueError('Fresh smoke verification required before reopening admission')
+
+
+def verify_units(config, value):
+    requested = json.loads(value)
+    configured = config.get("units", [])
+    if (not isinstance(requested, list) or not requested
+            or any(not isinstance(unit, str) for unit in requested)
+            or len(set(requested)) != len(requested)
+            or sorted(requested) != sorted(configured)):
+        raise ValueError("Cutover services differ from the protected hook configuration")
+
+
 def hooks(config, action, args):
     gate = Path(config["gate"])
     if (not gate.is_absolute() or gate.is_symlink()
             or gate.parent.stat().st_uid != os.geteuid()
             or gate.parent.stat().st_mode & 0o022):
         raise ValueError("Use a protected absolute maintenance gate path")
-    if action == "preflight":
+    if action == "contract":
+        if len(args) != 1:
+            raise ValueError('Contract requires the exact cutover service list as JSON')
+        verify_units(config, args[0])
+    elif action == "preflight":
+        if len(args) != 3:
+            raise ValueError("Preflight requires OLD NEW and the exact cutover service list as JSON")
+        verify_units(config, args[2])
+        if not config.get("queues"):
+            raise ValueError("Configure every active processing queue")
         check_ingress(config["nginx_test"], config.get("nginx_names", [
             "fastvideosdownloader.com", "www.fastvideosdownloader.com",
         ]))
-        run([*config["verify_release"], *args])
-        if not config["queues"]:
-            raise ValueError("Configure both legacy and Studio queues")
+        run([*config["verify_release"], *args[:2]])
     elif action == "enter":
         # The public Nginx vhost uses the file's existence, without a reload.
+        (gate.parent / '.verified-smoke.json').unlink(missing_ok=True)
         gate.touch(mode=0o600, exist_ok=True)
     elif action in ("drain", "quarantine"):
         if not gate.is_file():
@@ -76,10 +133,18 @@ def hooks(config, action, args):
                 raise RuntimeError("Queues are not idle; preserve maintenance and inspect outstanding jobs")
             time.sleep(2)
     elif action == "smoke":
+        (gate.parent / ".verified-smoke.json").unlink(missing_ok=True)
+        before = smoke_receipt(config, gate) if gate.is_file() else None
         run([*config["verify_release"], "--runtime"])
         run([*config["smoke"], *args])
+        if gate.is_file():
+            save_smoke_receipt(config, gate, expected=before)
     elif action == "leave":
-        gate.unlink(missing_ok=True)
+        if gate.exists():
+            validate_smoke_receipt(config, gate)
+            run([*config["verify_release"], "--runtime"])
+            gate.unlink()
+            (gate.parent / '.verified-smoke.json').unlink(missing_ok=True)
     else:
         raise ValueError("Unknown release hook")
 
@@ -92,7 +157,7 @@ def main():
         with (Path(config["gate"]).parent / ".hook.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             hooks(config, sys.argv[1], sys.argv[2:])
-    except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         # Redis URLs and protected argv must never appear in operator output.
         print("Release hook refused:", type(error).__name__, file=sys.stderr)
         raise SystemExit(1)

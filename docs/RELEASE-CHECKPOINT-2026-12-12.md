@@ -1,5 +1,20 @@
 # Release checkpoint — 2026-12-12
 
+## Repository continuation — validated in isolated Cloud
+
+See [CONTINUATION-AUDIT.md](CONTINUATION-AUDIT.md) for current test evidence,
+compatibility/security fixes and bounded performance results. Older test totals
+and environment-specific package findings below are historical. Production
+remains unchanged: dedicated account migration and inactive gate installation
+are complete; the combined 300% worker CPU pilot remains runtime-only. No gate
+activation, service restart, deployment or persistent resource-limit change was
+performed in this continuation. Both legacy workers and public visitor access
+are preserved. Model and reasoning configuration is unchanged.
+
+Actual off-host restoration, publisher quiescence and stable drain, immutable
+release layout/permissions, production native-media security provenance, and
+representative peak-memory/process measurements remain release gates.
+
 
 ## Shared worker CPU pilot applied — administrator evidence
 

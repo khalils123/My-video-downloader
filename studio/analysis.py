@@ -5,6 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 from functools import lru_cache
+from .cancellation import check
 
 
 @lru_cache(maxsize=1)
@@ -17,6 +18,7 @@ def _model(name, device, compute_type, threads):
 
 
 def transcribe(source, budget):
+    check()
     args = (budget["model"], budget["device"], budget["compute_type"], budget["threads"])
     try:
         model = _model(*args)
@@ -67,6 +69,7 @@ def transcribe(source, budget):
         )
         result = []
         for s in segments:
+            check()
             result.append(
                 dict(
                     start=s.start,

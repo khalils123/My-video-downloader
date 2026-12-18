@@ -32,8 +32,9 @@ sudo apt-get install python3-venv python3-dev build-essential ffmpeg redis-serve
    them into this file. Keep `STUDIO_ENABLED=0` until staging is verified.
    A systemd EnvironmentFile is not a shell script: do not `source` password hashes.
 4. Load the same environment file in the existing Flask/Gunicorn service and the
-   new worker/cleanup units. Start with **one** studio worker and one legacy
-   downloader worker on a small CPU VPS. Gunicorn should retain capacity for normal
+   new worker/cleanup units. Preserve both existing legacy workers and their `vidapp` account. Start with
+   **one** separately budgeted Studio worker only after staging verifies that
+   the combined workload fits the VPS. Gunicorn should retain capacity for normal
    website requests while uploads spool; use at least two web workers or threads
    and a suitable upload timeout. Do not run transcription in web workers.
 5. Pre-download the Faster-Whisper model under the service account/cache path:
@@ -89,7 +90,7 @@ Ship the complete checkout, including `security.py`, `egress.py`, and `process_e
 
 HTTP(S) outbound downloads now traverse a local authenticated guard. Permit worker loopback connections and public destination ports 80/443. HTTP(S) upstream proxies must support CONNECT to numeric IPv4/IPv6 destinations; SOCKS-only providers are not supported by the guard. Check the actual yt-dlp extractor, FFmpeg downloader, gallery downloader and custom PO-token provider on staging. Server firewall/egress ACLs should additionally deny private/link-local destinations for external media workers, with only explicit Redis/PO-provider exceptions. The guard is defense in depth, not an OS sandbox for every third-party plugin.
 
-`STUDIO_MAX_CLIP_SECONDS` defaults to 600 for manual clips; AI preferences allow 5–180 seconds. `MAX_PENDING_DOWNLOADS` defaults to 100. Keep one legacy downloader plus one studio worker initially; the studio budget does not impose a shared hard CPU quota on legacy workers. Enable the private `/studio/api/health` endpoint for operator diagnosis. No new mandatory paid service or model credentials are required.
+`STUDIO_MAX_CLIP_SECONDS` defaults to 600 for manual clips; AI preferences allow 5–180 seconds. `MAX_PENDING_DOWNLOADS` defaults to 100. Keep both existing legacy workers; add at most one separately budgeted Studio worker initially. The Studio budget does not impose a shared hard CPU quota on legacy workers. Enable the private `/studio/api/health` endpoint for operator diagnosis. No new mandatory paid service or model credentials are required.
 
 Set `PUBLIC_ORIGIN=https://fastvideosdownloader.com` (or the exact staging origin) to bind browser mutations to the intended public HTTPS origin behind nginx TLS termination. If unset, the fallback compares the Origin scheme/host to the request Host without assuming Gunicorn receives HTTPS directly.
 
@@ -128,3 +129,29 @@ database migration leaves pre-existing library items in the shared
 authenticated workspace. Existing Media Tools RQ jobs with three arguments
 remain readable by the new workers. Drain old and new work before a release
 switch, since an old worker cannot accept the new four-argument payload.
+
+## Continuation audit compatibility and proxy boundary
+
+The tested isolated runtime now includes redis-py8.0.1 and OpenCV5.0.0.93,
+matching those major versions reported on the VPS. The exact runtime pins are
+in `requirements-runtime-tested.txt`. Upgrade pip in the **new staging venv**
+before installing; the audit used pip26.3.1. Do not upgrade the live venv in place.
+The complete release must include `studio/models/` (YuNet model and MIT license).
+OpenCV5 removed Haar CascadeClassifier; the bundled offline detector avoids that
+failure. GPU, optional GGUF metadata and native phone hardware remain separate
+validation items.
+
+When `TRUST_PROXY_HEADERS=1`, only peers in `TRUSTED_PROXY_CIDRS` can supply
+`X-Real-IP`. The default trusted networks are `127.0.0.1/32,::1/128`. Keep Gunicorn
+on loopback and configure Nginx to overwrite `X-Real-IP` with `$remote_addr`.
+For a different private reverse proxy, explicitly specify its narrow CIDRs;
+never trust `0.0.0.0/0` or `::/0`. Without the flag, forwarded headers are ignored.
+This preserves public access while preventing direct callers from choosing a
+new rate-limit bucket on every request. No production proxy settings were changed.
+
+New release orchestration requires upgraded hooks implementing `contract` and
+`preflight OLD NEW UNITS_JSON`. The coordinator sends the exact service list;
+older helpers reject the handshake before maintenance is entered. Deploy control
+helpers together only in an approved window. `leave` additionally requires a
+fresh successful smoke receipt matching the gate, config and running service PIDs.
+This does not bypass flat-layout preflight or authorize deployment.
