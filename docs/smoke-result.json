@@ -1,0 +1,44 @@
+{
+  "folder": "/tmp/fv-real-smoke-97yd5t9e",
+  "source": {
+    "duration": 61.8,
+    "width": 640,
+    "height": 360,
+    "fps": 30.0,
+    "audio": true,
+    "codec": "h264",
+    "has_b_frames": 0,
+    "audio_codec": "aac",
+    "container": "mov,mp4,m4a,3gp,3g2,mj2"
+  },
+  "transcript_segments": 17,
+  "language": "en",
+  "whisper_model": "tiny.en",
+  "analysis_seconds": 7.75,
+  "outputs": [
+    {
+      "duration": 20.0,
+      "width": 720,
+      "height": 1280,
+      "fps": 30.0,
+      "audio": true,
+      "codec": "h264",
+      "has_b_frames": 2,
+      "audio_codec": "aac",
+      "container": "mov,mp4,m4a,3gp,3g2,mj2"
+    },
+    {
+      "duration": 20.0,
+      "width": 1080,
+      "height": 1920,
+      "fps": 30.0,
+      "audio": true,
+      "codec": "h264",
+      "has_b_frames": 2,
+      "audio_codec": "aac",
+      "container": "mov,mp4,m4a,3gp,3g2,mj2"
+    }
+  ],
+  "total_seconds": 37.34,
+  "limitations": "Synthetic speech and static background; no real-speaker accuracy or GPU validation."
+}

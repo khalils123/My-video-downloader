@@ -1,0 +1,2 @@
+# Optional GGUF metadata model support. Model weights are installed separately.
+llama-cpp-python>=0.3,<0.4

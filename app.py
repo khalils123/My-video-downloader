@@ -75,9 +75,18 @@ Needs on the server: python3, ffmpeg, yt-dlp, redis-server, and (optional)
 gallery-dl (photo/gallery posts yt-dlp can't parse) and openai-whisper
 (caption burn-in — not installed by default, pulls in torch).
 """
-import os, re, json, time, uuid, shutil, socket, ipaddress, sqlite3, threading, subprocess, hashlib, zipfile, csv, io, hmac
+import signal
+import sys
+import secrets
+import os, re, json, time, uuid, shutil, sqlite3, threading, subprocess, hashlib, zipfile, csv, io, hmac
 from flask import (Flask, request, jsonify,
-                   send_file, render_template_string, abort, Response)
+                   send_file, render_template_string, abort, Response, g)
+from security import public_url, contained, csv_cell
+from fvd_seo_pages import seo_pages
+from media_tools import bp as media_tools_bp, cleanup_old as cleanup_media_tools
+from studio import init_app as init_studio
+from studio.media import run as run_media_command
+from urllib.parse import urlsplit
 import redis as redis_lib
 from rq import Queue
 
@@ -88,6 +97,9 @@ def _find_binary(name):
     the caller's PATH doesn't include venv/bin (e.g. a systemd unit that
     invokes python3 by absolute path without setting Environment=PATH=...).
     Fall back to checking venv/bin directly, relative to this file."""
+    local = os.path.join(os.path.dirname(sys.executable), name)
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return local
     found = shutil.which(name)
     if found:
         return found
@@ -162,7 +174,11 @@ REDIS_PORT          = int(os.environ.get("REDIS_PORT", "6379"))
 REDIS_DB            = int(os.environ.get("REDIS_DB", "0"))
 RQ_QUEUE_NAME       = os.environ.get("RQ_QUEUE_NAME", "video-downloader")
 RQ_JOB_TIMEOUT_SEC  = int(os.environ.get("RQ_JOB_TIMEOUT_SEC",
-                          str(DOWNLOAD_TIMEOUT_SEC + CONVERT_TIMEOUT_SEC + WATERMARK_TIMEOUT_SEC + 300)))
+                          str(DOWNLOAD_TIMEOUT_SEC + CONVERT_TIMEOUT_SEC + WATERMARK_TIMEOUT_SEC + 900)))
+# Reserve capacity for the web server and other worker processes. A deployment
+# with more workers can lower this further without changing any existing tool.
+FFMPEG_THREADS = max(1, int(os.environ.get("FFMPEG_THREADS", "2")))
+YTDLP_FRAGMENTS = max(1, min(8, int(os.environ.get("YTDLP_FRAGMENTS", "2"))))
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1MB: plenty for a list of URLs
@@ -173,17 +189,57 @@ def require_site_auth():
     """Optional shared-credential gate (SITE_USER/SITE_PASSWORD) for sharing
     the site with a small trusted group instead of the open internet.
     No-op — site stays fully open — unless both are set."""
+    origin = request.headers.get('Origin')
+    if request.method not in ('GET','HEAD','OPTIONS') and origin:
+        expected = os.getenv('PUBLIC_ORIGIN', '').rstrip('/')
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return jsonify(error='Invalid Origin header'), 403
+        same_origin = origin.rstrip('/') == expected if expected else (
+            parsed.scheme in ('http','https') and parsed.netloc.lower() == request.host.lower()
+            and parsed.path in ('','/') and not parsed.query and not parsed.fragment)
+        if not same_origin:
+            return jsonify(error='Cross-origin mutations are not allowed'), 403
+    if bool(SITE_USER) != bool(SITE_PASSWORD):
+        return jsonify(error="Site authentication is incompletely configured"), 503
     if not (SITE_USER and SITE_PASSWORD):
         return None
     if request.path == "/healthz":
         return None
     auth = request.authorization
-    ok = bool(auth) and hmac.compare_digest(auth.username or "", SITE_USER) \
-                     and hmac.compare_digest(auth.password or "", SITE_PASSWORD)
+    ok = bool(auth) and hmac.compare_digest((auth.username or "").encode(), SITE_USER.encode()) \
+                     and hmac.compare_digest((auth.password or "").encode(), SITE_PASSWORD.encode())
     if not ok:
         return Response("Authentication required.", 401,
                         {"WWW-Authenticate": 'Basic realm="Private Video Capture"'})
     return None
+@app.before_request
+def isolate_downloads():
+    if request.blueprint in {'studio', 'fvd_seo_pages', 'media_tools'} or request.path == '/healthz':
+        return
+    g.download_cookie = request.cookies.get('fv_download_owner', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', g.download_cookie):
+        g.download_cookie = secrets.token_hex(32)
+    g.download_owner = '' if (SITE_USER and SITE_PASSWORD) else hashlib.sha256(g.download_cookie.encode()).hexdigest()
+    if request.path.startswith('/api/jobs/'):
+        jid = request.view_args.get('jid') if request.view_args else None
+        j = get_job_dict(jid) if jid else None
+        if j and j.get('owner', '') != g.download_owner:
+            abort(404)
+
+@app.after_request
+def protect_download_responses(response):
+    if request.blueprint == 'fvd_seo_pages' and (SITE_USER or SITE_PASSWORD):
+        response.headers['Cache-Control'] = 'private, no-store'
+    if hasattr(g, 'download_cookie'):
+        response.set_cookie('fv_download_owner', g.download_cookie, httponly=True, samesite='Strict',
+                            secure=os.getenv("DOWNLOAD_COOKIE_SECURE", "1") == "1", max_age=30*86400)
+        if request.path.startswith('/api/'):
+            response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
 DB = os.path.join(DOWNLOAD_DIR, "library.db")
 
 redis_conn = redis_lib.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
@@ -194,8 +250,6 @@ job_queue = Queue(RQ_QUEUE_NAME, connection=rq_redis_conn)
 JOB_KEY_PREFIX = "vidcapture:job:"
 JOB_INDEX_KEY = "vidcapture:jobs:index"
 
-_rate_lock = threading.Lock()
-_rate_hits = {}
 
 FORMATS = {
     # Prefer a single pre-merged (progressive) stream first: YouTube's separate
@@ -255,15 +309,9 @@ def pot_provider_args():
     return []
 
 def proxy_for_attempt(attempt=0):
-    """--proxy args for a given retry attempt index. Rotates through
-    YTDLP_PROXY_URLS (if configured) so each failed attempt automatically
-    shifts to the next proxy in the pool; falls back to the single
-    YTDLP_PROXY_URL, or no proxy at all if neither is set."""
-    if YTDLP_PROXY_URLS:
-        return ["--proxy", YTDLP_PROXY_URLS[attempt % len(YTDLP_PROXY_URLS)]]
-    if YTDLP_PROXY_URL:
-        return ["--proxy", YTDLP_PROXY_URL]
-    return []
+    from egress import proxy_url
+    upstream = YTDLP_PROXY_URLS[attempt % len(YTDLP_PROXY_URLS)] if YTDLP_PROXY_URLS else YTDLP_PROXY_URL or None
+    return ['--proxy', proxy_url(upstream)]
 
 def youtube_client_args():
     args = []
@@ -308,7 +356,8 @@ def try_gallerydl_fallback(url, outdir):
     outdir directly so classify_outdir() finds it."""
     if not GALLERYDL:
         return False
-    cmd = [GALLERYDL, "-o", "base-directory=%s" % outdir, url]
+    from egress import proxy_url
+    cmd = [GALLERYDL, "--proxy", proxy_url(), "-o", "base-directory=%s" % outdir, url]
     try:
         proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=GALLERYDL_TIMEOUT_SEC)
@@ -334,8 +383,15 @@ def try_gallerydl_fallback(url, outdir):
     return moved
 
 # ── db ──────────────────────────────────────────────────────────────────────
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
 def db():
-    c = sqlite3.connect(DB, timeout=30)
+    c = sqlite3.connect(DB, timeout=30, factory=ClosingConnection)
     c.row_factory = sqlite3.Row
     return c
 
@@ -348,6 +404,9 @@ def init_db():
         cols = {row["name"] for row in c.execute("PRAGMA table_info(library)")}
         if "content_hash" not in cols:
             c.execute("ALTER TABLE library ADD COLUMN content_hash TEXT")
+        if "owner" not in cols:
+            c.execute("ALTER TABLE library ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+        c.execute("CREATE INDEX IF NOT EXISTS library_owner_created ON library(owner,created DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_library_hash ON library(content_hash)")
 init_db()
 
@@ -362,29 +421,43 @@ def find_duplicate(content_hash, exclude_job_id):
     if not content_hash:
         return None
     with db() as c:
-        row = c.execute("SELECT title, uploader, created FROM library WHERE content_hash=? AND id!=? "
-                        "ORDER BY created DESC LIMIT 1", (content_hash, exclude_job_id)).fetchone()
+        row = c.execute("SELECT title, uploader, created FROM library WHERE content_hash=? AND id!=? AND owner=? "
+                        "ORDER BY created DESC LIMIT 1", (content_hash, exclude_job_id, (get_job_dict(exclude_job_id) or {}).get("owner", ""))).fetchone()
     return dict(row) if row else None
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 def client_ip():
-    return request.headers.get("X-Real-IP") or request.remote_addr or "unknown"
+    # Header trust applies to an explicitly trusted peer, not every caller.
+    peer = request.remote_addr or "unknown"
+    if os.environ.get("TRUST_PROXY_HEADERS") != "1":
+        return peer
+    import ipaddress
+    try:
+        address = ipaddress.ip_address(peer)
+        networks = [ipaddress.ip_network(value.strip()) for value in
+                    os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128").split(",")]
+        if any(address in network for network in networks):
+            return str(ipaddress.ip_address(request.headers.get("X-Real-IP", "")))
+    except ValueError:
+        pass  # Malformed headers/config never allow an attacker-selected rate bucket.
+    return peer
 
-def rate_limited(ip):
-    now = time.time()
-    with _rate_lock:
-        hits = _rate_hits.setdefault(ip, [])
-        hits[:] = [t for t in hits if now - t < RATE_LIMIT_WINDOW_SEC]
-        if len(hits) >= RATE_LIMIT_MAX:
-            return True
-        hits.append(now)
-        return False
+
+def rate_limited(ip, scope="download"):
+    key = "vidcapture:rate:" + hashlib.sha256(f"{scope}:{ip}".encode()).hexdigest()
+    try:
+        count = redis_conn.eval("local n=redis.call('INCR',KEYS[1]); "
+            "if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n",
+            1, key, RATE_LIMIT_WINDOW_SEC)
+        return count > RATE_LIMIT_MAX
+    except redis_lib.RedisError:
+        return True  # Fail closed when the processing service is unavailable.
 
 def has_disk_space():
     try:
         return shutil.disk_usage(DOWNLOAD_DIR).free >= MIN_FREE_DISK_MB * 1024 * 1024
     except OSError:
-        return True
+        return False
 
 def domain_allowed(url):
     if not ALLOWED_DOMAINS:
@@ -396,30 +469,14 @@ def domain_allowed(url):
     return any(host == d or host.endswith("." + d) for d in ALLOWED_DOMAINS)
 
 def is_safe_url(url):
-    m = re.match(r"^https?://([^/:?#]+)", url)
-    if not m:
-        return False
-    host = m.group(1)
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return False
-    for info in infos:
-        try:
-            addr = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if (addr.is_private or addr.is_loopback or addr.is_link_local
-                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
-            return False
-    return True
+    return public_url(url)
 
 # ── job store (Redis-backed; survives web-process restarts) ─────────────────
 _JOB_JSON_FIELDS = {"meta", "subs", "photos", "served_photos", "served_subs", "duplicate"}
 _JOB_JSON_DICT_FIELDS = {"meta", "duplicate"}  # these default to {} empty; others default to []
-_JOB_FLOAT_FIELDS = {"progress", "created"}
+_JOB_FLOAT_FIELDS = {"progress", "created", "finished"}
 _JOB_INT_FIELDS = {"size", "trim_start", "trim_end"}
-_JOB_BOOL_FIELDS = {"captions", "watermark", "served_file", "burn_captions", "strip_metadata"}
+_JOB_BOOL_FIELDS = {"captions", "watermark", "served_file", "burn_captions", "strip_metadata", "smart_auto", "smart_moving"}
 
 def _encode_field(key, value):
     if value is None:
@@ -431,6 +488,8 @@ def _encode_field(key, value):
     return str(value)
 
 def _decode_field(key, raw):
+    if key == "owner":
+        return raw or ""
     if raw is None or raw == "":
         if key in _JOB_JSON_FIELDS:
             return {} if key in _JOB_JSON_DICT_FIELDS else []
@@ -475,6 +534,8 @@ class RedisJob:
 
     def __setitem__(self, key, value):
         redis_conn.hset(self._key(), key, _encode_field(key, value))
+        if key == "status" and value in ("done", "error"):
+            redis_conn.hset(self._key(), "finished", str(time.time()))
 
     def exists(self):
         return redis_conn.exists(self._key()) == 1
@@ -495,39 +556,11 @@ def list_job_ids(limit=10000):
     return redis_conn.zrevrange(JOB_INDEX_KEY, 0, limit - 1)
 
 def delete_job_record(jid):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", jid):
+        return
     redis_conn.delete(JOB_KEY_PREFIX + jid)
     redis_conn.zrem(JOB_INDEX_KEY, jid)
     shutil.rmtree(os.path.join(DOWNLOAD_DIR, jid), ignore_errors=True)
-
-def all_files_served(j):
-    """True once every file the job produced (main file + all photos + all
-    captions) has been downloaded at least once. Jobs with nothing produced
-    yet (still queued/erroring) are never considered fully served."""
-    expected = (1 if j.get("file") else 0) + len(j.get("photos") or []) + len(j.get("subs") or [])
-    if expected == 0:
-        return False
-    file_ok = (not j.get("file")) or bool(j.get("served_file"))
-    photos_ok = len(set(j.get("served_photos") or [])) >= len(j.get("photos") or [])
-    subs_ok = len(set(j.get("served_subs") or [])) >= len(j.get("subs") or [])
-    return file_ok and photos_ok and subs_ok
-
-def mark_served_and_maybe_cleanup(jid, kind, idx=None):
-    key = JOB_KEY_PREFIX + jid
-    if kind == "file":
-        redis_conn.hset(key, "served_file", "1")
-    elif kind == "photo":
-        served = json.loads(redis_conn.hget(key, "served_photos") or "[]")
-        if idx not in served:
-            served.append(idx)
-        redis_conn.hset(key, "served_photos", json.dumps(served))
-    elif kind == "sub":
-        served = json.loads(redis_conn.hget(key, "served_subs") or "[]")
-        if idx not in served:
-            served.append(idx)
-        redis_conn.hset(key, "served_subs", json.dumps(served))
-    j = get_job_dict(jid)
-    if j and all_files_served(j):
-        delete_job_record(jid)
 
 class _OnCloseWrapper:
     """send_file() responses use direct_passthrough=True, which makes Werkzeug's
@@ -596,7 +629,7 @@ def convert_aspect(src, dst, ratio, mode):
     if mode == "crop":
         vf = "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d" % (W, H, W, H)
         cmd = [FFMPEG, "-y", "-i", src, "-vf", vf, "-c:a", "copy",
-               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", dst]
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", str(FFMPEG_THREADS), dst]
     else:  # blurred-pad background — blur a downscaled copy, then scale back up (much cheaper
            # than blurring at full resolution: ~16x fewer pixels, single-pass boxblur)
         sw, sh = max(2, W // 4), max(2, H // 4)
@@ -607,7 +640,7 @@ def convert_aspect(src, dst, ratio, mode):
               "[bgb][fgs]overlay=(W-w)/2:(H-h)/2" % (sw, sh, sw, sh, W, H, W, H))
         cmd = [FFMPEG, "-y", "-i", src, "-filter_complex", fc, "-map", "0:a?",
                "-c:a", "aac", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-               "-threads", "0", dst]
+               "-threads", str(FFMPEG_THREADS), dst]
     try:
         return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=CONVERT_TIMEOUT_SEC).returncode
@@ -663,7 +696,7 @@ def burn_subtitles(src, dst, srt_path):
     # ffmpeg's subtitles filter treats ':' and '\' specially in its own arg parsing
     escaped = srt_path.replace("\\", "\\\\").replace(":", "\\:")
     cmd = [FFMPEG, "-y", "-i", src, "-vf", "subtitles=%s" % escaped, "-c:a", "copy",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", dst]
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", str(FFMPEG_THREADS), dst]
     try:
         return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=BURN_CAPTIONS_TIMEOUT_SEC).returncode == 0
@@ -682,9 +715,9 @@ def strip_metadata(src, dst):
         return False
 
 def _run_ytdlp_once(cmd, job):
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
-    timer = threading.Timer(DOWNLOAD_TIMEOUT_SEC, proc.kill)
+    proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), "process_exec.py"), *cmd], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+    timer = threading.Timer(DOWNLOAD_TIMEOUT_SEC, lambda: os.killpg(proc.pid, signal.SIGKILL) if proc.poll() is None else None)
     timer.start()
     error_lines = []
     try:
@@ -696,9 +729,13 @@ def _run_ytdlp_once(cmd, job):
                 except ValueError:
                     pass
             if line.strip().startswith(("ERROR:", "WARNING:")):
-                error_lines.append(line.strip())
+                error_lines.append(re.sub(r"https?://\S+", "<remote>", line.strip())[:1000])
+                error_lines = error_lines[-20:]
         proc.wait()
     finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
         timed_out = not timer.is_alive()
         timer.cancel()
     return proc.returncode, timed_out, error_lines
@@ -714,7 +751,8 @@ def run_job(job_id):
     fmt = FORMATS.get(job["format"], FORMATS["1080"])
     outtmpl = os.path.join(outdir, "%(title).120B%(playlist_index&_{0}|)s.%(ext)s")
     base_cmd = [YTDLP, "-f", fmt, "-o", outtmpl, "--no-playlist", "--newline",
-           "--restrict-filenames", "--no-mtime", "--no-progress",
+           "--concurrent-fragments", str(YTDLP_FRAGMENTS),
+           "--restrict-filenames", "--no-mtime", "--progress",
            "--write-info-json", "--embed-metadata",
            "--max-filesize", "%dM" % MAX_FILE_SIZE_MB] + cookies_args() + pot_provider_args() + youtube_client_args()
     if job.get("captions"):
@@ -733,7 +771,8 @@ def run_job(job_id):
         returncode, timed_out, error_lines = 1, False, []
         for attempt in range(attempts):
             job["progress"] = 0.0
-            cmd = base_cmd + proxy_for_attempt(attempt) + [job["url"]]
+            proxy_args = proxy_for_attempt(attempt)
+            cmd = base_cmd + proxy_args + ["--downloader-args", "ffmpeg:-http_proxy " + proxy_args[1]] + [job["url"]]
             returncode, timed_out, error_lines = _run_ytdlp_once(cmd, job)
             if returncode == 0 or timed_out:
                 break
@@ -819,6 +858,27 @@ def run_job(job_id):
                     if burn_subtitles(primary, dst, srt_path) and os.path.exists(dst):
                         primary = dst
 
+            # Experimental cleanup. On detection failure, keep original video.
+            if job.get("smart_auto") and job["format"] != "audio" and primary:
+                job["status"] = "watermarking"
+                smart_dir = os.path.join(outdir, "smart_watermark_output")
+                smart_cmd = [
+                    sys.executable,
+                    os.path.join(os.path.dirname(__file__), "smart_watermark_remover.py"),
+                    primary, "--auto", "--workers", "1", "-o", smart_dir
+                ]
+                if job.get("smart_moving"):
+                    smart_cmd.append("--moving")
+                expected = os.path.join(
+                    smart_dir, os.path.splitext(os.path.basename(primary))[0] + "_clean.mp4"
+                )
+                try:
+                    run_media_command(smart_cmd, timeout=600)
+                    if os.path.isfile(expected) and os.path.getsize(expected) > 0:
+                        primary = expected
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    app.logger.warning("Smart watermark processing failed for job %s", job_id)
+
             # optional metadata strip (privacy cleanup; video or audio, final step)
             if job.get("strip_metadata"):
                 job["status"] = "cleaning"
@@ -849,37 +909,48 @@ def run_job(job_id):
         try:
             with db() as c:
                 c.execute("""INSERT OR REPLACE INTO library
-                    (id,url,title,uploader,upload_date,duration,view_count,like_count,tags,filename,size,created,content_hash)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (id,url,title,uploader,upload_date,duration,view_count,like_count,tags,filename,size,created,content_hash,owner)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (job_id, job["url"], meta.get("title"), meta.get("uploader"),
                      meta.get("upload_date"), meta.get("duration"), meta.get("view_count"),
                      meta.get("like_count"), meta.get("tags"), job["filename"],
-                     job["size"], job["created"], content_hash))
+                     job["size"], job["created"], content_hash, job.get("owner", "")))
         except Exception:
             pass
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"
-        job["error"] = "Server error: " + str(e)
+        job["error"] = "Processing failed. Check the server log."
+
+def cleanup_once():
+    now = time.time()
+    active = {"queued", "downloading", "converting", "retrying", "watermarking",
+              "packaging", "captioning", "cleaning"}
+    for jid in list_job_ids():
+        j = get_job_dict(jid)
+        created = (j.get("finished") or j.get("created")) if j else None
+        if j and j.get("status") in active:
+            continue
+        if created is None or now - created > FILE_TTL_MIN * 60:
+            delete_job_record(jid)
+    # sweep orphaned job directories with no matching Redis record
+    # (e.g. left behind by a Redis flush or an old in-memory-jobs deploy)
+    try:
+        for name in os.listdir(DOWNLOAD_DIR):
+            path = os.path.join(DOWNLOAD_DIR, name)
+            if not re.fullmatch(r"[a-f0-9]{12}", name) or not os.path.isdir(path) or redis_conn.exists(JOB_KEY_PREFIX + name):
+                continue
+            if now - os.path.getmtime(path) > FILE_TTL_MIN * 60:
+                shutil.rmtree(path, ignore_errors=True)
+    except OSError:
+        pass
 
 def cleanup_loop():
     while True:
-        now = time.time()
-        for jid in list_job_ids():
-            j = get_job_dict(jid)
-            created = j.get("created") if j else None
-            if created is None or now - created > FILE_TTL_MIN * 60:
-                delete_job_record(jid)
-        # sweep orphaned job directories with no matching Redis record
-        # (e.g. left behind by a Redis flush or an old in-memory-jobs deploy)
         try:
-            for name in os.listdir(DOWNLOAD_DIR):
-                path = os.path.join(DOWNLOAD_DIR, name)
-                if not os.path.isdir(path) or redis_conn.exists(JOB_KEY_PREFIX + name):
-                    continue
-                if now - os.path.getmtime(path) > FILE_TTL_MIN * 60:
-                    shutil.rmtree(path, ignore_errors=True)
-        except OSError:
-            pass
+            cleanup_once()
+            cleanup_media_tools()
+        except (redis_lib.RedisError, OSError):
+            app.logger.exception("Cleanup paused: Redis unavailable")
         time.sleep(300)
 
 # Only the web process runs cleanup — worker.py sets VIDCAPTURE_WORKER before
@@ -897,7 +968,7 @@ def healthz():
         redis_conn.ping()
         checks["redis"] = "ok"
     except Exception as e:
-        checks["redis"] = "error: %s" % e
+        checks["redis"] = "error"
         ok = False
 
     try:
@@ -905,7 +976,7 @@ def healthz():
             c.execute("SELECT 1").fetchone()
         checks["database"] = "ok"
     except Exception as e:
-        checks["database"] = "error: %s" % e
+        checks["database"] = "error"
         ok = False
 
     try:
@@ -913,25 +984,38 @@ def healthz():
         if checks["disk"] != "ok":
             ok = False
     except Exception as e:
-        checks["disk"] = "error: %s" % e
+        checks["disk"] = "error"
         ok = False
 
     return jsonify({"status": "ok" if ok else "degraded", "checks": checks}), (200 if ok else 503)
 
 @app.route("/")
 def index():
-    return render_template_string(APP_HTML)
+    return render_template_string(APP_HTML, studio_enabled=os.getenv("STUDIO_ENABLED") == "1")
 
 @app.post("/api/preview")
 def preview():
     if rate_limited(client_ip()):
         return jsonify({"error": "Too many requests. Please slow down and try again shortly."}), 429
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a JSON object"), 400
+    if not isinstance(data.get("url", ""), str):
+        return jsonify(error="Invalid URL"), 400
     url = (data.get("url") or "").strip()
     if not re.match(r"^https?://", url):
         return jsonify({"error": "Invalid URL"}), 400
     if not is_safe_url(url) or not domain_allowed(url):
         return jsonify({"error": "This URL isn't allowed"}), 400
+    cache_key = "vidcapture:preview:" + hashlib.sha256(url.encode()).hexdigest()
+    cached = redis_conn.get(cache_key)
+    if cached:
+        try:
+            return jsonify(json.loads(cached))
+        except ValueError:
+            redis_conn.delete(cache_key)
     cmd = [YTDLP, "-j", "--no-playlist", "--skip-download", "--no-warnings"] + \
           cookies_args() + pot_provider_args() + proxy_for_attempt() + youtube_client_args() + [url]
     try:
@@ -947,13 +1031,15 @@ def preview():
         info = json.loads(lines[-1]) if lines else {}
     except (ValueError, IndexError):
         return jsonify({"error": "Couldn't parse preview data"}), 422
-    return jsonify({
+    preview_data = {
         "title": info.get("title"),
         "thumbnail": info.get("thumbnail"),
         "duration": info.get("duration"),
         "uploader": info.get("uploader") or info.get("channel"),
         "view_count": info.get("view_count"),
-    })
+    }
+    redis_conn.set(cache_key, json.dumps(preview_data), ex=120)
+    return jsonify(preview_data)
 
 @app.post("/api/jobs")
 def submit():
@@ -961,7 +1047,13 @@ def submit():
         return jsonify({"error": "Too many requests. Please slow down and try again shortly."}), 429
     if not has_disk_space():
         return jsonify({"error": "Server storage is full. Try again later."}), 507
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a JSON object"), 400
+    if not isinstance(data.get("urls", []), list) or any(not isinstance(u, str) for u in data.get("urls", [])):
+        return jsonify(error="urls must be a list of strings"), 400
     urls = (data.get("urls") or [])[:MAX_URLS_PER_REQUEST]
     expand_playlist = bool(data.get("expand_playlist"))
     fmt = data.get("format", "1080")
@@ -976,10 +1068,14 @@ def submit():
     watermark_pos = watermark_pos if watermark_pos in WATERMARK_PRESETS else "bl"
     burn_captions = bool(data.get("burn_captions"))
     strip_meta = bool(data.get("strip_metadata"))
+    smart_auto = bool(data.get("smart_auto"))
+    smart_moving = smart_auto and bool(data.get("smart_moving"))
     trim_start = parse_timecode(data.get("trim_start"))
     trim_end = parse_timecode(data.get("trim_end"))
     if trim_start is not None and trim_end is not None and trim_start >= trim_end:
         return jsonify({"error": "Trim start must be before trim end."}), 400
+    if job_queue.count >= int(os.getenv("MAX_PENDING_DOWNLOADS", "100")):
+        return jsonify(error="Download queue is full. Please retry later."), 429
     resolved_urls = []
     for u in urls:
         u = (u or "").strip()
@@ -999,10 +1095,11 @@ def submit():
         if not is_safe_url(u) or not domain_allowed(u):
             continue
         jid = uuid.uuid4().hex[:12]
-        create_job(jid, id=jid, url=u, format=fmt, convert=convert,
+        create_job(jid, id=jid, owner=g.download_owner, url=u, format=fmt, convert=convert,
                    convert_mode=convert_mode, captions=captions,
                    watermark=watermark, watermark_pos=watermark_pos,
                    burn_captions=burn_captions, strip_metadata=strip_meta,
+                   smart_auto=smart_auto, smart_moving=smart_moving,
                    trim_start=trim_start, trim_end=trim_end,
                    status="queued", progress=0.0, file=None,
                    filename=None, error=None, meta={}, subs=[], photos=[],
@@ -1018,13 +1115,17 @@ def list_jobs():
     out = []
     for jid in list_job_ids():
         j = get_job_dict(jid)
-        if j:
+        if j and j.get("owner", "") == g.download_owner:
             out.append({k: j.get(k) for k in keys})
     return jsonify({"jobs": out})
 
 @app.post("/api/jobs/<jid>/delete")
 def delete_job(jid):
-    delete_job_record(jid)
+    j = get_job_dict(jid)
+    if j and j.get("status") not in ("done", "error"):
+        return jsonify(error="Wait for this job to finish before deleting it."), 409
+    if j:
+        delete_job_record(jid)
     return jsonify({"ok": True})
 
 @app.get("/api/jobs/<jid>/file")
@@ -1033,10 +1134,9 @@ def download(jid):
     if not j or j.get("status") != "done" or not j.get("file"):
         abort(404)
     path = os.path.realpath(j["file"])
-    if not path.startswith(os.path.realpath(DOWNLOAD_DIR)) or not os.path.exists(path):
+    if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
-    resp = send_file(path, as_attachment=True, download_name=j["filename"])
-    return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "file"))
+    return send_file(path, as_attachment=True, download_name=j["filename"])
 
 @app.get("/api/jobs/<jid>/sub/<int:idx>")
 def sub(jid, idx):
@@ -1047,10 +1147,9 @@ def sub(jid, idx):
     if idx < 0 or idx >= len(subs):
         abort(404)
     path = os.path.realpath(os.path.join(DOWNLOAD_DIR, jid, subs[idx]))
-    if not path.startswith(os.path.realpath(DOWNLOAD_DIR)) or not os.path.exists(path):
+    if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
-    resp = send_file(path, as_attachment=True, download_name=subs[idx])
-    return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "sub", idx))
+    return send_file(path, as_attachment=True, download_name=subs[idx])
 
 @app.get("/api/jobs/<jid>/photo/<int:idx>")
 def photo(jid, idx):
@@ -1061,18 +1160,23 @@ def photo(jid, idx):
     if idx < 0 or idx >= len(photos):
         abort(404)
     path = os.path.realpath(os.path.join(DOWNLOAD_DIR, jid, photos[idx]))
-    if not path.startswith(os.path.realpath(DOWNLOAD_DIR)) or not os.path.exists(path):
+    if not contained(path, os.path.join(DOWNLOAD_DIR, jid)) or not os.path.exists(path):
         abort(404)
-    resp = send_file(path, as_attachment=True, download_name=photos[idx])
-    return on_response_close(resp, lambda: mark_served_and_maybe_cleanup(jid, "photo", idx))
+    return send_file(path, as_attachment=True, download_name=photos[idx])
 
 @app.post("/api/export")
 def export():
     if rate_limited(client_ip()):
         return jsonify({"error": "Too many requests. Please slow down and try again shortly."}), 429
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a JSON object"), 400
+    if not isinstance(data.get("job_ids", []), list) or any(not isinstance(i, str) for i in data.get("job_ids", [])):
+        return jsonify(error="job_ids must be a list of strings"), 400
     job_ids = list(dict.fromkeys(data.get("job_ids") or []))[:MAX_EXPORT_JOBS]
-    jobs = [j for j in (get_job_dict(jid) for jid in job_ids) if j and j.get("status") == "done"]
+    jobs = [j for j in (get_job_dict(jid) for jid in job_ids) if j and j.get("status") == "done" and j.get("owner", "") == getattr(g, "download_owner", "")]
     if not jobs:
         return jsonify({"error": "None of the selected downloads are ready to export."}), 400
 
@@ -1083,13 +1187,13 @@ def export():
     fieldnames = ["filename", "title", "uploader", "hashtags", "upload_date", "view_count", "like_count", "url"]
     rows = []
     used_names = set()
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
         for j in jobs:
             meta = j.get("meta") or {}
             srcs = ([j["file"]] if j.get("file") else []) + \
                    [os.path.join(DOWNLOAD_DIR, j["id"], p) for p in (j.get("photos") or [])]
             for src in srcs:
-                if not os.path.exists(src):
+                if not contained(src, os.path.join(DOWNLOAD_DIR, j['id'])) or not os.path.isfile(src):
                     continue
                 arcname = os.path.basename(src)
                 base, ext = os.path.splitext(arcname)
@@ -1108,7 +1212,7 @@ def export():
         csv_buf = io.StringIO()
         writer = csv.DictWriter(csv_buf, fieldnames=fieldnames)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows({k: csv_cell(v) for k, v in row.items()} for row in rows)
         zf.writestr("manifest.csv", csv_buf.getvalue())
 
     if not rows:
@@ -1135,31 +1239,31 @@ def library():
         if q:
             like = "%" + q + "%"
             rows = c.execute(f"""SELECT * FROM library
-                WHERE title LIKE ? OR uploader LIKE ? OR tags LIKE ?
-                ORDER BY {sort_col} DESC LIMIT 100""", (like, like, like)).fetchall()
+                WHERE owner=? AND (title LIKE ? OR uploader LIKE ? OR tags LIKE ?)
+                ORDER BY {sort_col} DESC LIMIT 100""", (g.download_owner, like, like, like)).fetchall()
         else:
-            rows = c.execute(f"SELECT * FROM library ORDER BY {sort_col} DESC LIMIT 100").fetchall()
+            rows = c.execute(f"SELECT * FROM library WHERE owner=? ORDER BY {sort_col} DESC LIMIT 100", (g.download_owner,)).fetchall()
     return jsonify({"items": [dict(r) for r in rows]})
 
 @app.get("/api/library/export")
 def library_export():
     sort_col = LIBRARY_SORT_COLUMNS.get(request.args.get("sort"), "views")
     with db() as c:
-        rows = c.execute(f"SELECT * FROM library ORDER BY {sort_col} DESC").fetchall()
+        rows = c.execute(f"SELECT * FROM library WHERE owner=? ORDER BY {sort_col} DESC", (g.download_owner,)).fetchall()
     fieldnames = ["title", "uploader", "upload_date", "view_count", "like_count", "tags", "filename", "url", "created"]
     csv_buf = io.StringIO()
     writer = csv.DictWriter(csv_buf, fieldnames=fieldnames)
     writer.writeheader()
     for r in rows:
-        writer.writerow({k: r[k] for k in fieldnames})
+        writer.writerow({k: csv_cell(r[k]) for k in fieldnames})
     data = io.BytesIO(csv_buf.getvalue().encode())
     return send_file(data, as_attachment=True, download_name="library_export.csv", mimetype="text/csv")
 
 @app.get("/api/library/hashtags")
 def library_hashtags():
-    limit = min(max(int(request.args.get("limit", 20) or 20), 1), 100)
+    limit = min(max(request.args.get("limit", 20, type=int) or 20, 1), 100)
     with db() as c:
-        rows = c.execute("SELECT tags, view_count FROM library WHERE tags IS NOT NULL AND tags != ''").fetchall()
+        rows = c.execute("SELECT tags, view_count FROM library WHERE owner=? AND tags IS NOT NULL AND tags != ''", (g.download_owner,)).fetchall()
     counts, weighted = {}, {}
     for r in rows:
         for tag in (t.strip() for t in (r["tags"] or "").split(",")):
@@ -1222,7 +1326,7 @@ textarea:focus,input:focus,select:focus{outline:none;border-color:var(--accent);
 a.dl{display:inline-block;margin-top:8px;background:var(--done);color:var(--done-fg);font-weight:700;
  font-size:13px;padding:8px 14px;border-radius:9px;text-decoration:none}
 .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:10px}
-.toggles{display:flex;gap:8px;flex-shrink:0}
+.toggles{display:flex;gap:8px;flex-wrap:wrap} :focus-visible{outline:2px solid var(--accent);outline-offset:3px} @media(max-width:600px){.top{flex-wrap:wrap}}
 .toggles .btn.ghost{padding:8px 12px;font-size:12px}
 .banner{background:var(--banner-bg);border:1px solid var(--banner-border);color:var(--banner-fg);
  font-size:12px;padding:9px 12px;border-radius:10px;margin-bottom:16px;line-height:1.5}
@@ -1243,19 +1347,51 @@ a.dl{display:inline-block;margin-top:8px;background:var(--done);color:var(--done
 .preview .premove:hover{color:var(--error)}
 """
 
+
+# FVD_UI_SEO_2026_V1
+BASE_CSS += '\n/* FVD_UI_SEO_2026_V1: responsive, accessible site refinements */\n.wrap{max-width:1000px;padding:clamp(16px,3vw,30px) clamp(14px,3vw,26px) 64px}\n.top{flex-wrap:wrap;align-items:center}\n.top h1{font-size:clamp(25px,4vw,36px)}\n.card{box-shadow:0 8px 28px rgba(0,0,0,.06)}\n.btn,.fvd-cta{min-height:44px}\n:focus-visible{outline:3px solid var(--accent);outline-offset:3px}\n.fvd-hero{padding:clamp(20px,4vw,34px);margin:16px 0;border-radius:18px;border:1px solid var(--border);\n background:linear-gradient(120deg,var(--card),var(--bg));}\n.fvd-hero h2{font-size:clamp(23px,4vw,38px);line-height:1.18;margin:0 0 12px;letter-spacing:-.035em}\n.fvd-hero p{color:var(--muted);font-size:15px;line-height:1.7;max-width:68ch}\n.fvd-eyebrow{font-size:11px;font-weight:750;color:var(--accent);letter-spacing:.16em;text-transform:uppercase;margin:0 0 12px}\n.fvd-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}\n.fvd-cta{display:inline-flex;align-items:center;justify-content:center;padding:12px 18px;border-radius:10px;text-decoration:none;\n background:var(--accent);color:var(--btn-fg);font-weight:750}\n.fvd-cta.secondary{background:var(--card);color:var(--fg);border:1px solid var(--border)}\n.fvd-section{margin:26px 0}\n.fvd-section h2{font-size:22px;margin:0 0 12px}\n.fvd-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}\n.fvd-feature{display:block;padding:18px;border:1px solid var(--border);background:var(--card);border-radius:14px;\n text-decoration:none;color:var(--fg)}\n.fvd-feature:hover{border-color:var(--accent);transform:translateY(-1px)}\n.fvd-feature strong{display:block;font-size:15px;margin-bottom:7px}\n.fvd-feature span{display:block;color:var(--muted);font-size:13px;line-height:1.55}\n.fvd-how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}\n.fvd-step{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;font-size:13px;line-height:1.6}\n.fvd-step b{display:block;font-size:14px;margin-bottom:4px}\n.fvd-footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);line-height:1.8}\n.fvd-footer a{color:var(--link);margin-right:16px}\n@media(max-width:700px){.fvd-grid,.fvd-how{grid-template-columns:1fr}.controls{align-items:stretch}\n .controls select,.controls input:not([type=checkbox]){max-width:100%}.fvd-cta{flex:1}.toggles{margin-left:auto}}\n'
+
+
+# FVD_CONTENT_MOBILE_2026_V2
+BASE_CSS += '/* FVD_CONTENT_MOBILE_2026_V2: mobile polish & light rendering */\nhtml{scroll-behavior:smooth}\nbody{overflow-wrap:anywhere}\n.fvd-section{content-visibility:auto;contain-intrinsic-size:auto 380px}\n.fvd-faq details{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin:8px 0}\n.fvd-faq summary{font-weight:700;cursor:pointer;min-height:28px}\n.fvd-faq p{margin:9px 0 2px;color:var(--muted);line-height:1.7}\n.fvd-guides p{color:var(--muted);line-height:1.75;max-width:76ch}\n.fvd-guide-nav{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}\n.fvd-guide-nav a{color:var(--link);padding:8px 0}\n@media(max-width:700px){.wrap{padding-left:14px;padding-right:14px}\n .top{gap:12px}.controls{gap:9px}.controls .btn{width:100%;margin:5px 0}\n .controls select{min-height:44px;flex:1 1 135px}.controls input:not([type=checkbox]){min-height:44px}\n .fvd-hero{padding:20px 16px}.fvd-feature{padding:16px}.fvd-actions a{width:100%}\n .fvd-footer a{display:inline-block;padding:7px 2px}}\n@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}}\n'
+
 APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Private Video Capture</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Fast Videos Downloader | Video Downloader &amp; Free Media Tools</title>
+<meta name="description" content="Download media you own or have permission to use. Edit, compress, convert video, clean audio, create GIFs and generate thumbnails with Fast Videos Downloader.">
+<link rel="canonical" href="https://fastvideosdownloader.com/">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Fast Videos Downloader — Video &amp; Media Tools">
+<meta property="og:description" content="Download permitted media and use online video editing, compression, conversion and GIF tools.">
+<meta property="og:url" content="https://fastvideosdownloader.com/">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Fast Videos Downloader","url":"https://fastvideosdownloader.com/"}</script>
 <style>""" + BASE_CSS + """</style></head>
 <body><div class="wrap">
  <div class="top">
   <div><div class="eyebrow" data-i18n="eyebrow">PRIVATE CAPTURE</div><h1 data-i18n="title">Video Capture</h1></div>
   <div class="toggles">
+   {% if studio_enabled %}<a class="btn ghost" href="/studio/">Podcast Studio ↗</a>{% endif %}
    <button class="btn ghost" id="theme-toggle" title="Toggle theme">🌙</button>
    <button class="btn ghost" id="lang-toggle">اردو</button>
   </div>
  </div>
  <div class="banner" data-i18n="banner">For content you own or are licensed to download — your own uploads, client or product footage, and public-domain / Creative-Commons material. Watermark removal is for your own content only (e.g. cross-posting your own video to another platform).</div>
- <div class="card">
+ <!-- media-tools-homepage-entry-v1 -->
+ <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-color:var(--accent)">
+  <div style="flex:1;min-width:205px">
+   <div style="font-size:17px;font-weight:800;margin-bottom:4px">Media Tools Studio</div>
+   <div class="note" style="margin:0">Edit, compress, convert, enhance, generate subtitles, clean audio, and make GIFs or thumbnails.</div>
+  </div>
+  <a href="/tools/" class="btn" style="display:inline-block;text-decoration:none;margin-left:0;white-space:nowrap">Open Media Tools</a>
+ </div>
+ <section class="fvd-hero" aria-label="Welcome to Fast Videos Downloader">
+  <div class="fvd-eyebrow">Video downloader &amp; creator tools</div>
+  <h2>Download, edit and convert videos in one place</h2>
+  <p>Save videos you own or are allowed to download. Upload your own media to compress videos, convert formats, edit clips, clean audio and make GIFs — with simple tools that work on mobile.</p>
+  <div class="fvd-actions"><a class="fvd-cta" href="#download-form">Download a video</a><a class="fvd-cta secondary" href="/tools/">Open Media Tools</a></div>
+ </section>
+ <div id="download-form" class="card">
   <textarea id="urls" data-i18n-ph="urls_ph" placeholder="Paste one or more links, one per line…"></textarea>
   <div id="previews"></div>
   <div class="controls">
@@ -1287,6 +1423,8 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
    </select>
    <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="burncc" style="width:auto;accent-color:#F6A73B"> <span data-i18n="burn_captions_label">Auto-burn captions (Whisper)</span></label>
    <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="stripmeta" style="width:auto;accent-color:#F6A73B"> <span data-i18n="strip_metadata_label">Strip metadata (privacy)</span></label>
+   <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="smartauto" style="width:auto;accent-color:#F6A73B"> Auto-detect watermark (experimental)</label>
+   <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="smartmoving" style="width:auto;accent-color:#F6A73B"> Track moving watermark (experimental; requires auto-detect)</label>
    <label style="display:flex;align-items:center;gap:6px;margin-left:2px"><input type="checkbox" id="expandpl" style="width:auto;accent-color:#F6A73B"> <span data-i18n="expand_playlist_label">Import playlist/channel (all videos)</span></label>
    <label data-i18n="trim_label">Trim</label>
    <input id="trimstart" data-i18n-ph="trim_start_ph" placeholder="Start (mm:ss)" style="width:110px">
@@ -1314,10 +1452,42 @@ APP_HTML = """<!doctype html><html><head><meta charset="utf-8">
   <div id="lib" class="note"></div>
   <div id="hashtagSuggest" class="note"></div>
  </div>
+ <section class="fvd-section" aria-label="Free media tools">
+  <h2>Explore media tools</h2>
+  <div class="fvd-grid">
+   <a class="fvd-feature" href="/video-compressor/"><strong>Video compressor</strong><span>Reduce video file sizes with adjustable quality settings.</span></a>
+   <a class="fvd-feature" href="/video-converter/"><strong>Video converter</strong><span>Convert your own clips and audio files to useful formats.</span></a>
+   <a class="fvd-feature" href="/video-editor/"><strong>Video editor</strong><span>Trim, rotate and adjust your videos using a web-based workspace.</span></a>
+   <a class="fvd-feature" href="/tools/"><strong>More media tools</strong><span>Create GIFs and thumbnails, clean audio and explore optional subtitle features.</span></a>
+  </div>
+ </section>
+ <section class="fvd-section" aria-label="How to use the downloader">
+  <h2>How it works</h2>
+  <div class="fvd-how">
+   <div class="fvd-step"><b>1. Paste a link</b>Use a video URL for content you own or have permission to save.</div>
+   <div class="fvd-step"><b>2. Choose settings</b>Select resolution and any optional processing features.</div>
+   <div class="fvd-step"><b>3. Save your file</b>Download it after processing finishes. Site compatibility varies.</div>
+  </div>
+ </section>
+ <section class="fvd-section fvd-guides" aria-label="About the video tools">
+  <h2>Video downloads, editing and file conversion</h2>
+  <p>Fast Videos Downloader brings common media tasks together in a browser. For videos you own or are authorized to process, paste a supported link in the downloader, choose your settings, and save the result when the job completes. Available source platforms and formats can change, so some links will not work.</p>
+  <p>Already have a video on your device? Open Media Tools to upload it for compression, conversion, trimming or audio processing. Compressing usually reduces file size at the expense of some quality, while converting changes the format to suit another device or application.</p>
+  <div class="fvd-guide-nav"><a href="/video-compressor/">Compression guide</a><a href="/video-converter/">Conversion guide</a><a href="/video-editor/">Editing guide</a></div>
+ </section>
+ <section class="fvd-section fvd-faq" aria-label="Frequently asked questions">
+  <h2>Frequently asked questions</h2>
+  <details><summary>Can I use the downloader on an iPhone?</summary><p>Yes, the website is designed for mobile browsers. File downloads and supported output formats depend on your device and browser.</p></details>
+  <details><summary>What videos can I download or edit?</summary><p>Use videos you created, own, or have permission to download and edit. Respect each source platform's terms and the rights of other creators.</p></details>
+  <details><summary>Does compression reduce video quality?</summary><p>Often, yes. Smaller files normally involve a tradeoff between size and image detail. Try a higher-quality setting if the result is too blurry.</p></details>
+  <details><summary>Are uploaded videos kept permanently?</summary><p>Media Tools uploads are intended to be temporary and are subject to the server's configured cleanup schedule. Do not upload sensitive files unless you are comfortable with server-side processing.</p></details>
+ </section>
+ <footer class="fvd-footer"><a href="/">Home</a><a href="/tools/">Media Tools</a><a href="/video-compressor/">Compressor</a><a href="/video-converter/">Converter</a><a href="/video-editor/">Editor</a>
+ <p>Use only content you own or are authorized to process. Some external video services restrict downloading.</p></footer>
 </div>
 <script>
 const $=s=>document.querySelector(s);
-function esc(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmtSize(b){if(!b)return'';const u=['B','KB','MB','GB'];let i=0,n=b;while(n>=1024&&i<3){n/=1024;i++}return n.toFixed(1)+' '+u[i];}
 
 // ── theme ────────────────────────────────────────────────────────────────
@@ -1446,7 +1616,7 @@ async function submit(){
   $('#submitErr').textContent='';
   try{
     const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({urls,format:$('#fmt').value,convert:$('#conv').value,convert_mode:$('#cmode').value,captions:$('#caps').checked,watermark:$('#wm').checked,watermark_pos:$('#wmpos').value,burn_captions:$('#burncc').checked,strip_metadata:$('#stripmeta').checked,expand_playlist:$('#expandpl').checked,trim_start:$('#trimstart').value,trim_end:$('#trimend').value})});
+      body:JSON.stringify({urls,format:$('#fmt').value,convert:$('#conv').value,convert_mode:$('#cmode').value,captions:$('#caps').checked,watermark:$('#wm').checked,watermark_pos:$('#wmpos').value,burn_captions:$('#burncc').checked,strip_metadata:$('#stripmeta').checked,smart_auto:$('#smartauto').checked,smart_moving:$('#smartmoving').checked,expand_playlist:$('#expandpl').checked,trim_start:$('#trimstart').value,trim_end:$('#trimend').value})});
     if(!r.ok){
       const d=await r.json().catch(()=>({}));
       $('#submitErr').textContent=d.error||'Something went wrong. Please try again.';
@@ -1461,8 +1631,8 @@ async function submit(){
   poll();
 }
 function metaLine(m){if(!m)return'';const p=[];if(m.uploader)p.push(esc(m.uploader));
-  if(m.view_count)p.push(m.view_count.toLocaleString()+' '+t('views'));
-  if(m.upload_date)p.push(m.upload_date);return p.join(' · ');}
+  if(m.view_count)p.push(esc(m.view_count.toLocaleString())+' '+t('views'));
+  if(m.upload_date)p.push(esc(m.upload_date));return p.join(' · ');}
 
 // ── batch export ─────────────────────────────────────────────────────────
 let selectedForExport=new Set();
@@ -1532,7 +1702,7 @@ function subLabel(s){const p=s.split('.');return p.length>=2?p[p.length-2]:'srt'
 function copyDesc(el){navigator.clipboard.writeText(el.getAttribute('data-desc')||'');const prevText=el.textContent;el.textContent=t('copied');setTimeout(()=>el.textContent=prevText,1200);}
 function doneExtra(j){
   const m=j.meta||{};
-  const save=j.filename?`<div><a class="dl" href="/api/jobs/${j.id}/file">${t('save_file')}</a></div>`:'';
+  const save=j.filename?`<div><a class="dl" href="/api/jobs/${j.id}/file">${isAppleMobileForSave() ? 'Save to iPhone' : t('save_file')}</a>${isAppleMobileForSave() ? '<div style="font-size:12px;opacity:.8;margin:5px 0 9px">Saved files appear in your browser downloads. Open the video in Files, tap Share, then Save Video if available.</div>' : ''}</div>`:'';
   const photos=(j.photos&&j.photos.length)?`<div class="subrow">${t('photos_prefix')} ${j.photos.map((p,i)=>`<a class="subdl" href="/api/jobs/${j.id}/photo/${i}">${t('photo')} ${i+1}</a>`).join('')}</div>`:'';
   const tags=(m.hashtags&&m.hashtags.length)?`<div class="tags">${m.hashtags.map(h=>'#'+esc(h)).join(' ')}</div>`:'';
   const subs=(j.subs&&j.subs.length)?`<div class="subrow">${t('captions_prefix')} ${j.subs.map((s,i)=>`<a class="subdl" href="/api/jobs/${j.id}/sub/${i}">${esc(subLabel(s))}</a>`).join('')}</div>`:'';
@@ -1542,7 +1712,11 @@ function doneExtra(j){
 }
 async function del(id){await fetch('/api/jobs/'+id+'/delete',{method:'POST'});poll();}
 let autoDownloaded=new Set();
+/* FVD_IOS_SAVE_V1: iPhone uses manual Save to avoid duplicate downloads. */
+function isAppleMobileForSave(){return /iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);}
 function maybeAutoDownload(list){
+  if (isAppleMobileForSave()) return;
+
   for(const j of list){
     if(j.status==='done'&&j.filename&&!autoDownloaded.has(j.id)){
       autoDownloaded.add(j.id);
@@ -1568,7 +1742,7 @@ async function search(){
   const d=await r.json();
   $('#lib').innerHTML=(d.items||[]).map(it=>`<div class="libitem">
     <div>${esc(it.title||it.filename||'—')}</div>
-    <div class="m">${[esc(it.uploader||''),it.upload_date||'',it.view_count?it.view_count.toLocaleString()+' '+t('views'):'',fmtSize(it.size)].filter(Boolean).join(' · ')}</div>
+    <div class="m">${[esc(it.uploader||''),esc(it.upload_date||''),it.view_count?esc(it.view_count.toLocaleString())+' '+t('views'):'',fmtSize(it.size)].filter(Boolean).join(' · ')}</div>
   </div>`).join('')||`<span>${t('lib_empty')}</span>`;
 }
 async function loadHashtagSuggestions(){
@@ -1593,6 +1767,11 @@ loadHashtagSuggestions();
 poll();
 </script>
 </body></html>"""
+
+app.register_blueprint(media_tools_bp)
+app.register_blueprint(seo_pages)
+init_studio(app)
+
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8000)

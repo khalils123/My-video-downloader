@@ -1,0 +1,11 @@
+[Unit]
+Description=FastVideos processing worker budget
+
+[Slice]
+CPUAccounting=yes
+CPUQuota=150%
+MemoryAccounting=yes
+MemoryHigh=3G
+MemoryMax=4G
+TasksAccounting=yes
+TasksMax=256

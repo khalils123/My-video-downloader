@@ -1,0 +1,4 @@
+-r requirements.txt
+psutil>=6,<8
+faster-whisper>=1.1,<2
+opencv-python-headless>=4.10,<6

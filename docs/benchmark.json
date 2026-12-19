@@ -1,0 +1,51 @@
+{
+  "resources": {
+    "cpus": 2,
+    "ram_gb": 8.0,
+    "available_gb": 6.88,
+    "slots": 1,
+    "threads": 2,
+    "device": "cpu",
+    "compute_type": "int8",
+    "model": "small",
+    "preset": "veryfast",
+    "fragments": 2
+  },
+  "source_seconds": 20,
+  "runs": 3,
+  "results": {
+    "720_baseline_two_pass": {
+      "seconds": [
+        13.045,
+        12.556,
+        12.075
+      ],
+      "median": 12.556
+    },
+    "720_optimized_one_pass": {
+      "seconds": [
+        6.421,
+        6.463,
+        6.697
+      ],
+      "median": 6.463
+    },
+    "1080_baseline_two_pass": {
+      "seconds": [
+        23.967,
+        23.597,
+        23.38
+      ],
+      "median": 23.597
+    },
+    "1080_optimized_one_pass": {
+      "seconds": [
+        13.58,
+        13.175,
+        13.684
+      ],
+      "median": 13.58
+    }
+  },
+  "scope": "Synthetic crop + subtitle encode, same CRF/preset; baseline has two lossy passes. Not a VPS, network download, speech recognition, tracking or visual-quality benchmark."
+}

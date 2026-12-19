@@ -1,3 +1,4 @@
+from egress import proxy_url
 import os
 import time
 import zipfile
@@ -47,7 +48,6 @@ def test_domain_allowed_enforces_allowlist(app_module):
 # ── rate limiting ─────────────────────────────────────────────────────────
 
 def test_rate_limited_allows_then_blocks(app_module):
-    app_module._rate_hits.clear()
     ip = "1.2.3.4"
     results = [app_module.rate_limited(ip) for _ in range(app_module.RATE_LIMIT_MAX + 2)]
     assert results[:app_module.RATE_LIMIT_MAX] == [False] * app_module.RATE_LIMIT_MAX
@@ -229,9 +229,9 @@ def test_duplicate_detection_flags_repeat_content(app_module, client, tmp_path):
     assert j2["duplicate"].get("title") == "Original"
 
 
-# ── on-download cleanup (the critical WSGI-level fix) ────────────────────
+# ── Repeat downloads and retention ─────────────────────────────────────
 
-def test_file_deleted_after_download(app_module, tmp_path):
+def test_file_can_be_downloaded_again_until_expiration(app_module, tmp_path):
     jid = "cleanup_test_1"
     outdir = os.path.join(app_module.DOWNLOAD_DIR, jid)
     os.makedirs(outdir)
@@ -247,11 +247,15 @@ def test_file_deleted_after_download(app_module, tmp_path):
     _, status, data = dispatch_and_close(app_module, "/api/jobs/%s/file" % jid)
     assert status == 200
     assert data == b"DATA" * 100
+    _, status, data = dispatch_and_close(app_module, "/api/jobs/%s/file" % jid)
+    assert (status, data) == (200, b"DATA" * 100)
+    app_module.redis_conn.hset(app_module.JOB_KEY_PREFIX + jid, "finished", time.time() - 999999)
+    app_module.cleanup_once()
     assert app_module.get_job_dict(jid) is None
     assert not os.path.isdir(outdir)
 
 
-def test_multipart_job_survives_partial_download(app_module):
+def test_multipart_job_survives_complete_download(app_module):
     jid = "cleanup_test_2"
     outdir = os.path.join(app_module.DOWNLOAD_DIR, jid)
     os.makedirs(outdir)
@@ -270,8 +274,8 @@ def test_multipart_job_survives_partial_download(app_module):
     assert app_module.get_job_dict(jid) is not None  # caption not downloaded yet
 
     dispatch_and_close(app_module, "/api/jobs/%s/sub/0" % jid)
-    assert app_module.get_job_dict(jid) is None
-    assert not os.path.isdir(outdir)
+    assert app_module.get_job_dict(jid) is not None
+    assert os.path.isdir(outdir)
 
 
 def test_ttl_sweep_removes_old_undownloaded_jobs(app_module):
@@ -537,14 +541,15 @@ def test_pot_provider_args_included_when_set(app_module):
 def test_proxy_for_attempt_empty_when_unset(app_module):
     app_module.YTDLP_PROXY_URL = ""
     app_module.YTDLP_PROXY_URLS = []
-    assert app_module.proxy_for_attempt() == []
+    assert app_module.proxy_for_attempt()[0] == "--proxy"
+    assert "@127.0.0.1:" in app_module.proxy_for_attempt()[1]
 
 
 def test_proxy_for_attempt_uses_single_url_when_set(app_module):
     app_module.YTDLP_PROXY_URL = "http://user:pass@147.79.5.40:7753"
-    assert app_module.proxy_for_attempt() == ["--proxy", "http://user:pass@147.79.5.40:7753"]
+    assert app_module.proxy_for_attempt() == ["--proxy", proxy_url("http://user:pass@147.79.5.40:7753")]
     # single-URL mode ignores the attempt index — same proxy every time
-    assert app_module.proxy_for_attempt(3) == ["--proxy", "http://user:pass@147.79.5.40:7753"]
+    assert app_module.proxy_for_attempt(3) == ["--proxy", proxy_url("http://user:pass@147.79.5.40:7753")]
 
 
 def test_proxy_for_attempt_rotates_through_pool(app_module):
@@ -553,17 +558,17 @@ def test_proxy_for_attempt_rotates_through_pool(app_module):
         "http://user:pass@2.2.2.2:2000",
         "http://user:pass@3.3.3.3:3000",
     ]
-    assert app_module.proxy_for_attempt(0) == ["--proxy", "http://user:pass@1.1.1.1:1000"]
-    assert app_module.proxy_for_attempt(1) == ["--proxy", "http://user:pass@2.2.2.2:2000"]
-    assert app_module.proxy_for_attempt(2) == ["--proxy", "http://user:pass@3.3.3.3:3000"]
+    assert app_module.proxy_for_attempt(0) == ["--proxy", proxy_url("http://user:pass@1.1.1.1:1000")]
+    assert app_module.proxy_for_attempt(1) == ["--proxy", proxy_url("http://user:pass@2.2.2.2:2000")]
+    assert app_module.proxy_for_attempt(2) == ["--proxy", proxy_url("http://user:pass@3.3.3.3:3000")]
     # wraps around past the end of the pool
-    assert app_module.proxy_for_attempt(3) == ["--proxy", "http://user:pass@1.1.1.1:1000"]
+    assert app_module.proxy_for_attempt(3) == ["--proxy", proxy_url("http://user:pass@1.1.1.1:1000")]
 
 
 def test_proxy_for_attempt_pool_takes_priority_over_single_url(app_module):
     app_module.YTDLP_PROXY_URL = "http://user:pass@single.example:1000"
     app_module.YTDLP_PROXY_URLS = ["http://user:pass@pooled.example:2000"]
-    assert app_module.proxy_for_attempt() == ["--proxy", "http://user:pass@pooled.example:2000"]
+    assert app_module.proxy_for_attempt() == ["--proxy", proxy_url("http://user:pass@pooled.example:2000")]
 
 
 def test_run_job_rotates_proxy_across_retry_attempts(app_module, client):
@@ -585,9 +590,9 @@ def test_run_job_rotates_proxy_across_retry_attempts(app_module, client):
         app_module.run_job(jid)
 
     assert seen_proxies == [
-        "http://user:pass@1.1.1.1:1000",
-        "http://user:pass@2.2.2.2:2000",
-        "http://user:pass@1.1.1.1:1000",
+        proxy_url("http://user:pass@1.1.1.1:1000"),
+        proxy_url("http://user:pass@2.2.2.2:2000"),
+        proxy_url("http://user:pass@1.1.1.1:1000"),
     ]
 
 

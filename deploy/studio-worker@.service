@@ -1,0 +1,24 @@
+[Unit]
+Description=FastVideos podcast worker %i
+After=network.target redis-server.service
+
+[Service]
+User=vidapp
+Group=vidapp
+WorkingDirectory=/opt/fastvideos/current
+EnvironmentFile=/etc/fastvideos/studio.env
+ExecStart=/opt/fastvideos/current/.venv/bin/python -m studio.worker
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=11000
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fastvideos-studio /var/cache/fastvideos-models
+Environment=HF_HOME=/var/cache/fastvideos-models
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
