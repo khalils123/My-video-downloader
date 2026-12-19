@@ -7,6 +7,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+import stat
 
 from vidapp_release_hooks import read_config
 
@@ -19,12 +20,81 @@ def verify_media_path(environment, media_dir):
         raise ValueError("Units must put the approved media directory first in an absolute PATH")
 
 
+def _protected_path(path, checked, visiting):
+    """Check lexical ancestors and every symlink target without hiding aliases."""
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError("Release paths must be absolute")
+    if path in checked:
+        return
+    if path in visiting or len(visiting) > 64:
+        raise ValueError("Release symlink cycle or excessive indirection")
+    visiting.add(path)
+    try:
+        if path.parent != path:
+            _protected_path(path.parent, checked, visiting)
+        info = path.lstat()
+        if info.st_uid != 0:
+            raise ValueError("Release contents and ancestors must be root-owned")
+        if stat.S_ISLNK(info.st_mode):
+            target = Path(os.readlink(path))
+            _protected_path(target if target.is_absolute() else path.parent / target,
+                            checked, visiting)
+        else:
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise ValueError("Release trees must contain only directories and regular files")
+            if info.st_mode & 0o022:
+                raise ValueError("Release contents or ancestors permit unprivileged writes")
+            # Conservative policy: explicit ACLs require operator normalization
+            # on the staged replica. Do not infer safety from mode bits alone.
+            attrs = os.listxattr(path, follow_symlinks=False)
+            if any(name in attrs for name in ("system.posix_acl_access", "system.posix_acl_default")):
+                raise ValueError("Release paths with explicit ACLs require review")
+        checked.add(path)
+    finally:
+        visiting.remove(path)
+
+
+def verify_release_tree(release):
+    """Read-only, fail-closed check of an entire prepared immutable release."""
+    release = Path(release)
+    if not release.is_absolute() or release.is_symlink() or not release.is_dir():
+        raise ValueError("Prepared release must be an existing absolute directory")
+    checked = set()
+    _protected_path(release, checked, set())
+    resolved_root = release.resolve(strict=True)
+    device = release.stat().st_dev
+    pending = [release]
+    count = 0
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                count += 1
+                if count > 500000:
+                    raise ValueError("Release inventory exceeds the review limit")
+                path = Path(entry.path)
+                _protected_path(path, checked, set())
+                info = path.lstat()
+                if info.st_dev != device:
+                    raise ValueError("Nested release filesystems require separate review")
+                if stat.S_ISLNK(info.st_mode):
+                    resolved = path.resolve(strict=True)
+                    if resolved.is_dir() and not resolved.is_relative_to(resolved_root):
+                        raise ValueError("Release directory symlink escapes the reviewed tree")
+                elif stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+    return count
+
+
 def verify(settings, previous, candidate):
     current = Path(settings["current"])
     if not current.is_symlink() or current.resolve() != previous:
         raise ValueError("Current release does not match the preflight baseline")
     if previous.parent != candidate.parent:
         raise ValueError("Both releases must be in the same immutable directory")
+    for release in (previous, candidate):
+        verify_release_tree(release)
     for service in settings["units"]:
         if service.startswith("-") or not service.endswith(".service"):
             raise ValueError("Use literal service names")

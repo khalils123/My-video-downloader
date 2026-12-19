@@ -423,8 +423,9 @@ operator alerts, public/private ingress behavior and no legacy regressions.
 Repository continuation: exact service-set validation, an explicit coordinator/hook
 protocol handshake, and a fresh smoke receipt before admission reopening are now
 implemented and tested. The installed VPS helpers have NOT been upgraded. Upgrade
-coordinator and hooks together only in a separately approved release. The nested
-release-tree ownership/ACL review below remains an operator release gate. See
+coordinator and hooks together only in a separately approved release. Recursive release-tree ownership/ACL enforcement is now implemented and tested
+in the repository preflight. Actual staged permissions and control dependencies
+still require operator review; the historical findings below describe the old code. See
 [continuation validation](CONTINUATION-AUDIT.md) for current evidence.
 
 
@@ -917,3 +918,25 @@ inventory, the inactive Nginx gate candidate, conditional drain observation and
 worker CPU pilot preparation. Only the preparation script is authorized now.
 It generates exact future commands; installation/activation/enforcement require
 their own approval. Existing completed checks need not be repeated.
+
+
+## Preparing immutable release permissions for the updated preflight
+
+Use a separate staged replica. Both previous and candidate trees must already
+exist as real absolute directories. The new preflight recursively rejects
+unprivileged ownership/writes, explicit POSIX ACLs, unsafe links and special
+files. Keep mutable media, SQLite state, caches, cookies and logs outside releases;
+do not add writable release exceptions to make preflight pass. A standard venv
+interpreter symlink to a protected system regular file is allowed; external
+directory symlinks are refused. Ship a complete self-contained dependency tree.
+
+Review every refusal on the replica; do not recursively chown production or strip
+production ACLs as a shortcut. Keep the complete previous release and its venv
+for rollback. All inspection is read-only, so a refused inspection needs no
+rollback. After a separately approved control-helper upgrade, the existing
+`contract` and `preflight OLD NEW UNITS_JSON` sequence above runs this check.
+The production flat `/opt/vidapp` layout is still not a prepared immutable layout.
+
+Root ownership is not proof that files cannot change: freeze privileged writers,
+review bind mounts and separately inventory the control venv/system dependencies.
+The tool does not claim to establish atomic filesystem immutability.

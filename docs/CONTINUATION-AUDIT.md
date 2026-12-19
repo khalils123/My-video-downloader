@@ -111,3 +111,36 @@ and SHA-256 manifest. It contains no production backups, private configuration,
 credentials or application data. Follow [rollback](ROLLBACK.md) and the
 [off-host restore runbook](OFF-HOST-RESTORE.md); never restore data automatically
 as part of a code rollback.
+
+## Follow-up: complete release-tree permission checks
+
+A subsequent repository continuation adds read-only traversal of both previous
+and candidate releases before systemd validation. Every nested directory and
+file, lexical ancestor and symlink target must be root-owned and protected from
+group/other writes. Explicit POSIX access/default ACLs are conservatively refused,
+even when a particular ACL might be harmless; review and normalize the staged
+copy rather than silently accepting it. ACL inspection errors also fail closed.
+
+Broken links, link cycles, special files, external directory symlinks, detected
+cross-device entries, and inventories exceeding 500,000 entries are refused.
+Protected external regular-file symlinks remain allowed for virtual-environment
+Python interpreters. Internal directory aliases are checked through their target
+and the complete tree traversal. Missing future releases remain a refusal.
+The check performs no chmod, chown, ACL modification, service operation or gate
+activation. A failed inspection requires no rollback because it makes no changes.
+
+Validation: **146 administrator-tool tests and 3 subtests passed** (1.13 seconds),
+including 13 new filesystem-layout cases and existing cutover/rollback tests.
+CI is unprivileged: the new tests use real files, modes, links and a FIFO, with
+root UID/ancestor protection simulated; ACL presence/read failures are injected.
+This is not a privileged production filesystem audit. The previous application,
+browser and media results remain historical evidence and were not repeated for
+this isolated preflight change.
+
+This closes the missing recursive release-content check in the repository, not
+all immutability concerns. Control-environment dependencies still need separate
+operator inventory. The check is a point-in-time view, not protection against a
+concurrent privileged writer; staging must freeze writers and separately review
+mount topology (including same-device bind mounts), system dependencies and
+actual ownership/ACLs. The installed VPS helpers are unchanged. The recovery kit
+published for b58435e remains pinned to that revision, not this follow-up.

@@ -1,5 +1,16 @@
 # Release checkpoint — 2026-12-12
 
+## Repository follow-up — recursive release permissions
+
+The candidate preflight now checks the complete previous/candidate release trees,
+including virtual-environment contents, ancestor permissions, explicit POSIX ACLs
+and symlink targets, before any service action. Missing future releases fail closed.
+146 administrator-tool tests plus 3 subtests passed; no production checks were
+repeated and no installed helper was changed. See the follow-up in
+[CONTINUATION-AUDIT.md](CONTINUATION-AUDIT.md) for test scope and limitations.
+Production gate activation, restarts, deployment and persistent resource changes
+remain unauthorized. Model and reasoning configuration remains unchanged.
+
 ## Repository continuation — validated in isolated Cloud
 
 See [CONTINUATION-AUDIT.md](CONTINUATION-AUDIT.md) for current test evidence,
